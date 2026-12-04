@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String
+from sqlalchemy import Column, Float, Integer, String
 
 from backend.app.database import Base
 
@@ -27,3 +27,7 @@ class User(Base):
         String,
         nullable=False,
     )
+
+    monthly_income = Column(Float, nullable=False, default=0)
+
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")

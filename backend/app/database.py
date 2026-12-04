@@ -1,4 +1,5 @@
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from sqlalchemy.orm import declarative_base, sessionmaker
 import os
 from dotenv import load_dotenv
@@ -27,8 +28,15 @@ if not DATABASE_URL:
 # DATABASE ENGINE
 # ============================================================
 
+database_url = make_url(DATABASE_URL)
+connect_args = {}
+if database_url.get_backend_name() == "postgresql" and database_url.get_driver_name() == "psycopg2":
+    connect_args["connect_timeout"] = int(os.getenv("DB_CONNECT_TIMEOUT_SECONDS", "5"))
+
 engine = create_engine(
-    DATABASE_URL,
+    database_url,
+    pool_pre_ping=True,
+    connect_args=connect_args,
 )
 
 
