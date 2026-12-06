@@ -318,12 +318,16 @@ function App() {
   ========================================================= */
 
   const openAddExpense = (kind = "expense") => {
-    setTransactionKind(kind);
+    // Button handlers pass their click event when this function is supplied
+    // directly to onClick. Normalize it so only supported transaction kinds
+    // enter React state or the JSON request body.
+    const normalizedKind = kind === "income" ? "income" : "expense";
+    setTransactionKind(normalizedKind);
     setEditingExpense(null);
     setExpenseForm({
       amount: "",
-      category_id: String((kind === "income" ? incomeCategories : expenseCategories).find((item) => item.is_active)?.id || ""),
-      kind,
+      category_id: String((normalizedKind === "income" ? incomeCategories : expenseCategories).find((item) => item.is_active)?.id || ""),
+      kind: normalizedKind,
       description: "",
       date: getDateInputValue(),
     });
