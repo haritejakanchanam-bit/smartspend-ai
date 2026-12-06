@@ -841,6 +841,7 @@ function App() {
 
         {activePage === "Dashboard" && (
           <DashboardPage
+            userName={authUser.name}
             totalBalance={totalBalance}
             monthlyIncome={monthlyIncome}
             usingSavedIncomeSetting={usingSavedIncomeSetting}
@@ -1296,6 +1297,7 @@ function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChang
 ========================================================= */
 
 function DashboardPage({
+  userName,
   totalBalance,
   monthlyIncome,
   totalSpent,
@@ -1321,7 +1323,7 @@ function DashboardPage({
       <div className="dashboard-intro">
         <div>
           <span className="dashboard-eyebrow">YOUR FINANCIAL OVERVIEW</span>
-          <h2>Good afternoon, Ronaldo <span aria-hidden="true">✦</span></h2>
+          <h2>Good afternoon, {userName || "there"} <span aria-hidden="true">✦</span></h2>
           <p>A clear view of your money this month.</p>
         </div>
         <div className="period-chip"><Calendar size={15} /> {new Date().toLocaleString("en-IN", { month: "long", year: "numeric" })}</div>
