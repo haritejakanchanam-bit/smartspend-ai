@@ -1,0 +1,32 @@
+services:
+  - type: web
+    name: smartspend-api
+    runtime: docker
+    branch: main
+    region: singapore
+    # Deploy manually only after the database and release checks pass.
+    autoDeployTrigger: "off"
+    # Free tier is for testing: Render sleeps after inactivity.
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: FRONTEND_ORIGINS
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: JWT_ACCESS_TOKEN_MINUTES
+        value: "60"
+      - key: AUTH_RATE_LIMIT_PER_MINUTE
+        value: "10"
+      - key: DB_CONNECT_TIMEOUT_SECONDS
+        value: "5"
+      # Render routes public requests through its edge/load balancer. Uvicorn
+      # otherwise sees the proxy IP, sharing the login rate limit across users.
+      - key: FORWARDED_ALLOW_IPS
+        value: "*"

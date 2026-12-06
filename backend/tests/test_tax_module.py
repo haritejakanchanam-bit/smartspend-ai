@@ -1,13 +1,18 @@
+import asyncio
+from io import BytesIO
+import sys
 import unittest
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
+from starlette.datastructures import Headers, UploadFile
 
 from backend.app.database import Base
 from backend.app.models.tax import GSTInvoice, TaxDeduction, TaxIncomeRecord, TaxPayment, TaxProfile
@@ -31,6 +36,7 @@ from backend.app.tax_api import (
     list_gst_invoices,
     list_tax_income,
     list_tax_payments,
+    scan_gst_receipt,
     save_tax_profile,
     update_gst_invoice,
     update_tax_deduction,
@@ -274,6 +280,36 @@ class TaxApiTests(unittest.TestCase):
                 source="salary", label="Salary", amount=Decimal("1"), amount_basis="taxable_amount",
                 income_date=date(2026, 12, 1),
             )
+
+    def test_receipt_ocr_runs_off_event_loop_and_requires_review(self):
+        image_data = b"test image bytes"
+        upload = UploadFile(
+            filename="receipt.png",
+            file=BytesIO(image_data),
+            headers=Headers({"content-type": "image/png"}),
+        )
+
+        def slow_ocr(_image, timeout):
+            self.assertEqual(timeout, 15)
+            import time
+            time.sleep(0.1)
+            return "Grand Total 118.00\nCGST 9.00\nSGST 9.00"
+
+        async def invoke_scan():
+            task = asyncio.create_task(scan_gst_receipt(upload, SimpleNamespace(id=1)))
+            await asyncio.sleep(0)
+            self.assertFalse(task.done(), "OCR must yield while it runs in the worker thread")
+            return await task
+
+        image = SimpleNamespace(width=2, height=2, verify=Mock())
+        fake_pil = SimpleNamespace(Image=SimpleNamespace(open=Mock(return_value=image)))
+        fake_pytesseract = SimpleNamespace(image_to_string=slow_ocr)
+        with patch.dict(sys.modules, {"PIL": fake_pil, "pytesseract": fake_pytesseract}):
+            result = asyncio.run(invoke_scan())
+
+        self.assertTrue(result["review_required"])
+        self.assertEqual(result["extracted"]["cgst"], "9.00")
+        self.assertIn("Check every value", result["message"])
 
 
 if __name__ == "__main__":

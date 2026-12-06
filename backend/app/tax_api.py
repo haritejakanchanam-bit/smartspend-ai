@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, 
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from .auth import get_current_user
 from .database import get_db
@@ -459,7 +460,7 @@ async def scan_gst_receipt(file: UploadFile = File(...), user: User = Depends(ge
         if image.width * image.height > 20_000_000:
             raise HTTPException(status_code=413, detail="This image has too many pixels to scan safely.")
         import pytesseract
-        raw_text = pytesseract.image_to_string(image, timeout=15)
+        raw_text = await run_in_threadpool(pytesseract.image_to_string, image, timeout=15)
     except HTTPException:
         raise
     except ImportError as exc:
