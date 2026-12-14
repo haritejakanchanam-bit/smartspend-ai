@@ -1,6 +1,6 @@
 import unittest
 
-from backend.app.database import build_database_url
+from app.database import build_database_url
 
 
 class DatabaseConfigurationTests(unittest.TestCase):

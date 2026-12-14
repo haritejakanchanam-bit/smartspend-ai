@@ -5,7 +5,7 @@ from io import BytesIO
 import re
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -15,6 +15,7 @@ from .auth import get_current_user
 from .database import get_db
 from .models.tax import GSTInvoice, TaxDeduction, TaxIncomeRecord, TaxPayment, TaxProfile
 from .models.user import User
+from .rate_limiting import limit_receipt_scan
 from .tax_calculator import calculate_tax_estimate
 
 router = APIRouter(prefix="/api/tax", tags=["Tax management"])
@@ -23,6 +24,41 @@ TAX_YEAR_START = date(2026, 4, 1)
 TAX_YEAR_END = date(2027, 3, 31)
 MAX_RECEIPT_BYTES = 5 * 1024 * 1024
 ALLOWED_RECEIPT_TYPES = {"image/jpeg", "image/png", "image/webp"}
+
+# File signature (magic-byte) validation for supported image formats
+# JPEG: FF D8 FF
+# PNG: 89 50 4E 47 0D 0A 1A 0A
+# WebP: 52 49 46 46 ?? ?? ?? ?? 57 45 42 50 (RIFF header + WEBP)
+_JPEG_SIGNATURE = b"\xFF\xD8\xFF"
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_WEBP_RIFF_SIGNATURE = b"RIFF"
+_WEBP_WEBP_SIGNATURE = b"WEBP"
+
+
+def _validate_image_signature(image_bytes: bytes) -> str | None:
+    """
+    Validate image file signature (magic bytes) and return detected MIME type.
+    Returns None if signature is not recognized or file is too short.
+    Does not rely on filename, Content-Type header, or client metadata.
+    """
+    if len(image_bytes) < 12:
+        return None
+
+    # Check JPEG signature (FF D8 FF)
+    if image_bytes.startswith(_JPEG_SIGNATURE):
+        return "image/jpeg"
+
+    # Check PNG signature (89 50 4E 47 0D 0A 1A 0A)
+    if image_bytes.startswith(_PNG_SIGNATURE):
+        return "image/png"
+
+    # Check WebP signature (RIFF....WEBP)
+    if (image_bytes.startswith(_WEBP_RIFF_SIGNATURE)
+            and len(image_bytes) >= 12
+            and image_bytes[8:12] == _WEBP_WEBP_SIGNATURE):
+        return "image/webp"
+
+    return None
 
 
 class TaxProfileWrite(BaseModel):
@@ -445,18 +481,35 @@ def _parse_receipt_text(text):
 
 
 @router.post("/receipt-scan")
-async def scan_gst_receipt(file: UploadFile = File(...), user: User = Depends(get_current_user)):
-    del user  # The image and extracted text are not stored.
+async def scan_gst_receipt(request: Request, file: UploadFile = File(...), user: User = Depends(get_current_user)):
+    limit_receipt_scan(request, user.id)
+    # The image and extracted text are not stored by the API.
     if file.content_type not in ALLOWED_RECEIPT_TYPES:
         raise HTTPException(status_code=415, detail="Upload a JPG, PNG or WebP receipt image.")
     image_bytes = await file.read(MAX_RECEIPT_BYTES + 1)
     if len(image_bytes) > MAX_RECEIPT_BYTES:
         raise HTTPException(status_code=413, detail="This image is too large. Choose one under 5 MB.")
+
+    # Magic-byte (file signature) validation — must match declared content type
+    detected_type = _validate_image_signature(image_bytes)
+    if detected_type is None:
+        raise HTTPException(status_code=415, detail="Unsupported or unrecognized image format. Upload a valid JPG, PNG or WebP file.")
+    if detected_type != file.content_type:
+        raise HTTPException(status_code=415, detail="The uploaded image content does not match its declared type.")
+
     try:
         from PIL import Image
+        Image.MAX_IMAGE_PIXELS = 20_000_000
         image = Image.open(BytesIO(image_bytes))
+        if image.width > 10_000 or image.height > 10_000 or (image.width * image.height) > 20_000_000:
+            raise HTTPException(status_code=413, detail="This image has too many pixels to scan safely.")
         image.verify()
         image = Image.open(BytesIO(image_bytes))
+        actual_content_type = {
+            "JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp",
+        }.get(image.format)
+        if actual_content_type != file.content_type:
+            raise HTTPException(status_code=415, detail="The uploaded image content does not match its declared type.")
         if image.width * image.height > 20_000_000:
             raise HTTPException(status_code=413, detail="This image has too many pixels to scan safely.")
         import pytesseract
@@ -466,6 +519,8 @@ async def scan_gst_receipt(file: UploadFile = File(...), user: User = Depends(ge
     except ImportError as exc:
         raise HTTPException(status_code=503, detail="Local OCR is not installed. Install the OCR packages and Tesseract before scanning receipts.") from exc
     except Exception as exc:
+        if exc.__class__.__name__ == "DecompressionBombError":
+            raise HTTPException(status_code=413, detail="This image has too many pixels to scan safely.") from exc
         if exc.__class__.__name__ == "TesseractNotFoundError":
             raise HTTPException(status_code=503, detail="Tesseract OCR is not installed or is not on PATH.") from exc
         raise HTTPException(status_code=422, detail="SmartSpend could not read this image. Enter the bill details by hand.") from exc

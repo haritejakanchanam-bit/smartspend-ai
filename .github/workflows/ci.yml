@@ -1,0 +1,156 @@
+name: SmartSpend AI CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-security-and-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pip-audit
+      - name: Python compilation check
+        run: python -m compileall -q backend/app backend/scripts backend/tests
+      - name: Run backend unit and security tests
+        env:
+          APP_ENV: test
+          DATABASE_URL: sqlite:///./ci_test.db
+          JWT_SECRET_KEY: ci-test-secret-key-at-least-32-characters-long
+        run: python -m unittest discover -s backend/tests -p "test_*.py" -v
+      - name: Python dependency vulnerability audit
+        run: pip-audit -r backend/requirements.txt
+
+  # PostgreSQL-backed integration tests
+  # Runs the PostgreSQL-specific tests that are skipped in the main test suite
+  postgres-integration-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:14.13
+        env:
+          POSTGRES_USER: smartspend_test
+          POSTGRES_PASSWORD: temporary_test_password
+          POSTGRES_DB: smartspend_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U smartspend_test -d smartspend_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+      - name: Wait for PostgreSQL to be ready
+        env:
+          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          APP_ENV: test
+          JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
+          OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          MFA_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
+          BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          ALERT_EMAIL: alerts@test.example.com
+          PRIVACY_CONTACT_EMAIL: privacy@test.example.com
+          EMAIL_PROVIDER: smtp
+          EMAIL_API_KEY: test-key
+          EMAIL_SENDER: test@example.com
+          REDIS_URL:
+        run: |
+          cd backend
+          python scripts/wait_for_postgres.py
+      - name: Run database migrations
+        env:
+          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          APP_ENV: test
+          JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
+          OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          MFA_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
+          BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+        run: |
+          cd backend
+          python -m scripts.migrate --execute --target staging || true
+      - name: Run PostgreSQL integration tests
+        env:
+          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          APP_ENV: test
+          JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
+          OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          MFA_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
+          BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          ALERT_EMAIL: alerts@test.example.com
+          PRIVACY_CONTACT_EMAIL: privacy@test.example.com
+          EMAIL_PROVIDER: smtp
+          EMAIL_API_KEY: test-key
+          EMAIL_SENDER: test@example.com
+          REDIS_URL:
+        run: |
+          cd backend
+          python -m pytest tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres tests/test_monitoring.py::MonitoringTests::test_recovery_notification_dispatch_postgres -v
+          # Run Migration 011 security verification tests
+          python -m pytest tests/test_rls_integration.py -k "TestSecurityDefinerFunctions or TestRolePrivileges" -v
+
+  frontend-lint-build-and-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+      - name: Lint frontend
+        run: npm --prefix frontend run lint
+      - name: Build frontend
+        env:
+          VITE_API_BASE_URL: https://api-staging.smartspend.ai
+        run: npm --prefix frontend run build
+      - name: Verify production bundle has no localhost API URLs
+        run: |
+          if grep -rn "127.0.0.1:18000\|localhost:8000" frontend/dist; then
+            echo "ERROR: Built frontend contains localhost API URL"
+            exit 1
+          fi
+      - name: npm dependency audit
+        run: npm --prefix frontend audit --audit-level=high
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

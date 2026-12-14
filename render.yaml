@@ -1,32 +1,138 @@
 services:
   - type: web
     name: smartspend-api
+
     runtime: docker
     branch: main
     region: singapore
     # Deploy manually only after the database and release checks pass.
     autoDeployTrigger: "off"
-    # Free tier is for testing: Render sleeps after inactivity.
     plan: free
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
-    healthCheckPath: /health
+    healthCheckPath: /health/ready
+
     envVars:
       - key: APP_ENV
         value: production
+
       - key: DATABASE_URL
-        sync: false
+        fromDatabase:
+          name: smartspend-db
+          property: connectionString
+
       - key: FRONTEND_ORIGINS
         sync: false
+        # Format: "https://app.smartspend.ai" (exact origin, no wildcard)
+        # Must use HTTPS in staging/production
+
       - key: JWT_SECRET_KEY
         generateValue: true
+        # IMPORTANT: Render's generateValue creates a value ONLY IF one does not already exist.
+        # It does NOT rotate on redeploy. For production, manually set a stable high-entropy
+        # secret (>=32 chars) in the Render dashboard before first deploy. If you set it manually,
+        # generateValue will NOT override it. This ensures session persistence across deploys.
+
+      - key: REDIS_URL
+        sync: false
+        # Render injects via Valkey service secret
+
+      - key: PRIVACY_CONTACT_EMAIL
+        sync: false
+        # e.g., privacy@smartspend.ai
+
+      - key: FRONTEND_PUBLIC_URL
+        sync: false
+        # e.g., https://app.smartspend.ai
+
+      - key: EMAIL_PROVIDER
+        sync: false
+        # e.g., "resend" or "smtp"
+
+      - key: EMAIL_SENDER
+        sync: false
+        # e.g., "SmartSpend AI <no-reply@smartspend.ai>"
+
+      - key: SMTP_HOST
+        sync: false
+        # e.g., "smtp.resend.com"
+
+      - key: SMTP_PORT
+        value: "587"
+
+      - key: SMTP_USERNAME
+        sync: false
+        # e.g., "no-reply@smartspend.ai"
+
+      - key: SMTP_PASSWORD
+        sync: false
+        # App-specific password from email provider
+
+      - key: OUTBOX_ENCRYPTION_KEY
+        generateValue: true
+        # Fernet key for encrypting email outbox
+
+      - key: MFA_ENCRYPTION_KEY
+        generateValue: true
+        # Fernet key for encrypting MFA secrets
+
       - key: JWT_ACCESS_TOKEN_MINUTES
         value: "60"
+
+      - key: AUTH_COOKIE_SAMESITE
+        # Production: "none" for cross-origin HTTPS with Secure flag
+        # Staging: "lax" is acceptable
+        value: "none"
+
+      - key: ALLOW_LEGACY_BEARER_AUTH
+        value: "false"
+
       - key: AUTH_RATE_LIMIT_PER_MINUTE
         value: "10"
+
+      - key: AUTH_ACCOUNT_RATE_LIMIT_PER_MINUTE
+        value: "5"
+
+      - key: AUTH_SIGNUP_ACCOUNT_RATE_LIMIT_PER_HOUR
+        value: "5"
+
+      - key: AUTH_RECOVERY_RATE_LIMIT_PER_HOUR
+        value: "5"
+
+      - key: PRIVACY_RATE_LIMIT_PER_HOUR
+        value: "10"
+
       - key: DB_CONNECT_TIMEOUT_SECONDS
         value: "5"
-      # Render routes public requests through its edge/load balancer. Uvicorn
-      # otherwise sees the proxy IP, sharing the login rate limit across users.
+
+      - key: RETENTION_AUTH_TOKENS_DAYS
+        sync: false
+
+      - key: RETENTION_DELIVERED_OUTBOX_DAYS
+        sync: false
+
+      # Render routes public requests through its edge/load balancer.
+      # Do NOT trust all forwarded headers - Render's edge IPs are not static/predictable.
+      # Setting empty disables forwarded header trust; rate limiting uses proxy IP (shared).
+      # For per-client rate limiting behind a trusted proxy, a CIDR list is required.
+      # Render Free tier does not provide a stable CIDR for the edge.
       - key: FORWARDED_ALLOW_IPS
-        value: "*"
+        value: ""
+
+  - type: keyvalue
+    name: smartspend-redis
+    plan: free
+    region: singapore
+    ipAllowList: []
+
+databases:
+  - name: smartspend-db
+    plan: free
+    region: singapore
+
+# RENDER FREE TIER NOTES:
+# - Web services sleep after 15 min of inactivity
+# - Free PostgreSQL scales to zero after 5 min; no automatic backups
+# - Free Key Value: non-persistent, intended for caching only
+# - Not suitable for 24/7 production financial application
+# - Cold starts are expected; migration runner handles bootstrap

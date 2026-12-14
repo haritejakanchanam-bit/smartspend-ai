@@ -22,6 +22,11 @@ function money(value) {
   return `₹${Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 }
 
+function percentageStyle(value) {
+  const percentage = Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
+  return { '--height-percent': `${percentage}%` };
+}
+
 function todayInTaxYear() {
   const today = new Date();
   const start = new Date(2026, 3, 1);
@@ -30,7 +35,7 @@ function todayInTaxYear() {
   return `${chosen.getFullYear()}-${String(chosen.getMonth() + 1).padStart(2, "0")}-${String(chosen.getDate()).padStart(2, "0")}`;
 }
 
-function TaxPage({ token }) {
+function TaxPage() {
   const [profile, setProfile] = useState(null);
   const [incomes, setIncomes] = useState([]);
   const [deductions, setDeductions] = useState([]);
@@ -61,14 +66,14 @@ function TaxPage({ token }) {
     setError("");
     try {
       const [p, i, d, t, g, e, r, rem] = await Promise.all([
-        apiRequest(`/api/tax/profile?tax_year=${TAX_YEAR}`, { token }),
-        apiRequest(`/api/tax/income?tax_year=${TAX_YEAR}`, { token }),
-        apiRequest(`/api/tax/deductions?tax_year=${TAX_YEAR}`, { token }),
-        apiRequest(`/api/tax/payments?tax_year=${TAX_YEAR}`, { token }),
-        apiRequest("/api/tax/gst-invoices", { token }),
-        apiRequest(`/api/tax/estimate?tax_year=${TAX_YEAR}`, { token }),
-        apiRequest(`/api/tax/reports?tax_year=${TAX_YEAR}`, { token }),
-        apiRequest(`/api/tax/reminders?tax_year=${TAX_YEAR}`, { token }),
+        apiRequest(`/api/tax/profile?tax_year=${TAX_YEAR}`),
+        apiRequest(`/api/tax/income?tax_year=${TAX_YEAR}`),
+        apiRequest(`/api/tax/deductions?tax_year=${TAX_YEAR}`),
+        apiRequest(`/api/tax/payments?tax_year=${TAX_YEAR}`),
+        apiRequest("/api/tax/gst-invoices"),
+        apiRequest(`/api/tax/estimate?tax_year=${TAX_YEAR}`),
+        apiRequest(`/api/tax/reports?tax_year=${TAX_YEAR}`),
+        apiRequest(`/api/tax/reminders?tax_year=${TAX_YEAR}`),
       ]);
       setProfile(p);
       setProfileForm(p ? { residential_status: p.residential_status, age_band: p.age_band, selected_regime: p.selected_regime, income_data_complete: p.income_data_complete } : { residential_status: "", age_band: "", selected_regime: "new", income_data_complete: false });
@@ -85,7 +90,7 @@ function TaxPage({ token }) {
     } finally {
       setBusy(false);
     }
-  }, [token]);
+  }, []);
 
   useEffect(() => { reload(); }, [reload]);
 
@@ -101,7 +106,7 @@ function TaxPage({ token }) {
       return;
     }
     await submit(async () => {
-      await apiRequest(`/api/tax/profile?tax_year=${TAX_YEAR}`, { token, method: "PUT", body: JSON.stringify(profileForm) });
+      await apiRequest(`/api/tax/profile?tax_year=${TAX_YEAR}`, { method: "PUT", body: JSON.stringify(profileForm) });
       setNotice("Your tax details are saved.");
       await reload();
     });
@@ -127,7 +132,7 @@ function TaxPage({ token }) {
       confirmed_taxable: incomeForm.confirmed_taxable,
     };
     await submit(async () => {
-      await apiRequest(`/api/tax/income${editingIncomeId ? `/${editingIncomeId}` : ""}?tax_year=${TAX_YEAR}`, { token, method: editingIncomeId ? "PUT" : "POST", body: JSON.stringify(body) });
+      await apiRequest(`/api/tax/income${editingIncomeId ? `/${editingIncomeId}` : ""}?tax_year=${TAX_YEAR}`, { method: editingIncomeId ? "PUT" : "POST", body: JSON.stringify(body) });
       setEditingIncomeId(null);
       setIncomeForm({ source: "salary", label: "", amount: "", gain_type: "stcg_196", income_date: todayInTaxYear(), confirmed_taxable: false, description: "" });
       setNotice(editingIncomeId ? "Income changes were saved." : "Income was added to your tax records.");
@@ -144,7 +149,7 @@ function TaxPage({ token }) {
     }
     await submit(async () => {
       await apiRequest(`/api/tax/deductions${editingDeductionId ? `/${editingDeductionId}` : ""}?tax_year=${TAX_YEAR}`, {
-        token, method: editingDeductionId ? "PUT" : "POST", body: JSON.stringify({ ...deductionForm, eligible_amount: Number(amount).toFixed(2) }),
+        method: editingDeductionId ? "PUT" : "POST", body: JSON.stringify({ ...deductionForm, eligible_amount: Number(amount).toFixed(2) }),
       });
       setEditingDeductionId(null);
       setDeductionForm({ ...deductionForm, eligible_amount: "", description: "", eligibility_confirmed: false });
@@ -162,7 +167,7 @@ function TaxPage({ token }) {
     }
     await submit(async () => {
       await apiRequest(`/api/tax/payments${editingPaymentId ? `/${editingPaymentId}` : ""}?tax_year=${TAX_YEAR}`, {
-        token, method: editingPaymentId ? "PUT" : "POST", body: JSON.stringify({ ...paymentForm, amount: Number(amount).toFixed(2) }),
+        method: editingPaymentId ? "PUT" : "POST", body: JSON.stringify({ ...paymentForm, amount: Number(amount).toFixed(2) }),
       });
       setEditingPaymentId(null);
       setPaymentForm({ ...paymentForm, amount: "", reference: "", source_note: "", user_marked_supported: false });
@@ -195,7 +200,7 @@ function TaxPage({ token }) {
     body.supplier_gstin = body.supplier_gstin || null;
     body.invoice_number = body.invoice_number || null;
     await submit(async () => {
-      await apiRequest(`/api/tax/gst-invoices${editingInvoiceId ? `/${editingInvoiceId}` : ""}`, { token, method: editingInvoiceId ? "PUT" : "POST", body: JSON.stringify(body) });
+      await apiRequest(`/api/tax/gst-invoices${editingInvoiceId ? `/${editingInvoiceId}` : ""}`, { method: editingInvoiceId ? "PUT" : "POST", body: JSON.stringify(body) });
       setEditingInvoiceId(null);
       setInvoiceForm({ invoice_date: todayInTaxYear(), supplier_name: "", invoice_number: "", supplier_gstin: "", invoice_value: "", cgst: "", sgst: "", igst: "", cess: "", notes: "", source: "manual" });
       setScanReviewed(false);
@@ -214,7 +219,7 @@ function TaxPage({ token }) {
   async function removeRecord(path, label) {
     if (!window.confirm(`Remove this ${label}?`)) return;
     await submit(async () => {
-      await apiRequest(path, { token, method: "DELETE" });
+      await apiRequest(path, { method: "DELETE" });
       setNotice(`${label[0].toUpperCase()}${label.slice(1)} was removed.`);
       await reload();
     });
@@ -257,7 +262,7 @@ function TaxPage({ token }) {
     setError("");
     setNotice("");
     try {
-      const result = await apiRequest("/api/tax/receipt-scan", { token, method: "POST", body });
+      const result = await apiRequest("/api/tax/receipt-scan", { method: "POST", body });
       const info = result.extracted || {};
       setInvoiceForm((current) => ({
         ...current,
@@ -464,7 +469,7 @@ function TaxPage({ token }) {
           <div className="tax-section-heading"><div><h3>Tax-year report</h3><p>Monthly totals from the entries you saved here.</p></div><TrendingUp size={20} /></div>
           <div className="tax-report-legend"><span><i className="income" /> Income entered</span><span><i className="paid" /> Payments checked on records</span><span><i className="gst" /> GST on bills</span></div>
           <div className="tax-report-chart" role="img" aria-label="Monthly income, tax paid and GST amounts entered">
-            {(reports?.months || []).map((month) => <div className="tax-report-month" key={`${month.year}-${month.month}`}><div className="tax-report-bars"><i className="income" style={{ height: `${Number(month.income_entered) / maxReportValue * 100}%` }} title={`Income entered ${money(month.income_entered)}`} /><i className="paid" style={{ height: `${Number(month.tax_paid_checked) / maxReportValue * 100}%` }} title={`Payments checked on records ${money(month.tax_paid_checked)}`} /><i className="gst" style={{ height: `${Number(month.gst_on_invoices) / maxReportValue * 100}%` }} title={`GST on bills ${money(month.gst_on_invoices)}`} /></div><small>{month.label.slice(0, 3)}</small></div>)}
+            {(reports?.months || []).map((month) => <div className="tax-report-month" key={`${month.year}-${month.month}`}><div className="tax-report-bars"><i className="income" style={percentageStyle(Number(month.income_entered) / maxReportValue * 100)} title={`Income entered ${money(month.income_entered)}`} /><i className="paid" style={percentageStyle(Number(month.tax_paid_checked) / maxReportValue * 100)} title={`Payments checked on records ${money(month.tax_paid_checked)}`} /><i className="gst" style={percentageStyle(Number(month.gst_on_invoices) / maxReportValue * 100)} title={`GST on bills ${money(month.gst_on_invoices)}`} /></div><small>{month.label.slice(0, 3)}</small></div>)}
           </div>
           <p className="tax-help">A blank bar means no amount was entered for that month. Only tax payments you marked checked are included. This report does not include information from outside SmartSpend.</p>
         </section>

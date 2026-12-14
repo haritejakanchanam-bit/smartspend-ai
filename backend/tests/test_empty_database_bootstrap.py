@@ -2,9 +2,9 @@ import unittest
 
 from sqlalchemy import create_engine, inspect, text
 
-from backend.app.database import Base
-from backend.app.models import finance, tax, transaction, user  # noqa: F401
-from backend.scripts.bootstrap_empty_database import initialize_empty_database
+from app.database import Base
+from app.models import finance, tax, transaction, user, privacy, schema_migration  # noqa: F401
+from scripts.bootstrap_empty_database import initialize_empty_database
 
 
 class EmptyDatabaseBootstrapTests(unittest.TestCase):
