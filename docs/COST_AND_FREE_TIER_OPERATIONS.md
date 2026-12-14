@@ -243,6 +243,8 @@ When access is available:
 
 ## Cost Verification Checklist
 
+**See `COST_VERIFICATION_CHECKLIST.md` in repository root for the complete verification template.**
+
 When billing access is available:
 - [ ] GitHub Actions: Record min used, min included, overage
 - [ ] Render: Record hours used, hours included, overage

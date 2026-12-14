@@ -1,20 +1,35 @@
 from datetime import datetime, timedelta, timezone
-from collections import defaultdict, deque
 import os
 import re
-from threading import Lock
-from time import monotonic
+import secrets
+import hmac
+import hashlib
+import time
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from jose import JWTError, jwt
+import jwt
+from jwt.exceptions import InvalidTokenError
 from passlib.context import CryptContext
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.orm import Session
 
-from backend.app.database import get_db
-from backend.app.models.user import User
+from .database import get_db
+from .models.user import User
+from .models.privacy import ConsentEvent
 from sqlalchemy import text
+from .audit import log_security_event
+from .notifications import queue_email, render_email_template, notification_storage_ready
+from .rate_limiting import (
+    AUTH_RATE_LIMIT_PER_MINUTE,
+    limit_login_account,
+    limit_login_attempts,
+    limit_registration_account,
+    limit_registration_attempts,
+    rate_limiter,
+    request_ip,
+)
 
 
 # ============================================================
@@ -28,45 +43,6 @@ ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("JWT_ACCESS_TOKEN_MINUTES", "60"))
 if ACCESS_TOKEN_EXPIRE_MINUTES < 1:
     raise RuntimeError("JWT_ACCESS_TOKEN_MINUTES must be at least 1")
-AUTH_RATE_LIMIT_PER_MINUTE = int(os.getenv("AUTH_RATE_LIMIT_PER_MINUTE", "10"))
-if AUTH_RATE_LIMIT_PER_MINUTE < 1:
-    raise RuntimeError("AUTH_RATE_LIMIT_PER_MINUTE must be at least 1")
-AUTH_RATE_WINDOW_SECONDS = 60
-_auth_attempts = defaultdict(deque)
-_auth_attempts_lock = Lock()
-
-
-def _apply_auth_rate_limit(action: str, request: Request):
-    client = request.client
-    client_address = client.host if client and client.host else "unknown"
-    key = (action, client_address)
-    now = monotonic()
-    cutoff = now - AUTH_RATE_WINDOW_SECONDS
-    with _auth_attempts_lock:
-        attempts = _auth_attempts[key]
-        while attempts and attempts[0] <= cutoff:
-            attempts.popleft()
-        if len(attempts) >= AUTH_RATE_LIMIT_PER_MINUTE:
-            retry_after = max(1, int(AUTH_RATE_WINDOW_SECONDS - (now - attempts[0])))
-            raise HTTPException(
-                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                detail="Too many sign-in attempts. Wait a minute and try again.",
-                headers={"Retry-After": str(retry_after)},
-            )
-        attempts.append(now)
-        if len(_auth_attempts) > 10000:
-            for stale_key in [name for name, values in _auth_attempts.items() if not values or values[-1] <= cutoff]:
-                _auth_attempts.pop(stale_key, None)
-
-
-def limit_registration_attempts(request: Request):
-    _apply_auth_rate_limit("register", request)
-
-
-def limit_login_attempts(request: Request):
-    _apply_auth_rate_limit("login", request)
-
-
 # ============================================================
 # PASSWORD SECURITY
 # ============================================================
@@ -89,7 +65,83 @@ def verify_password(password: str, hashed_password: str) -> bool:
 # JWT
 # ============================================================
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
+COOKIE_SECURE = os.getenv("APP_ENV", "development").strip().lower() in {"staging", "production"}
+COOKIE_SAMESITE = os.getenv("AUTH_COOKIE_SAMESITE", "lax").strip().lower()
+if COOKIE_SAMESITE not in {"lax", "strict", "none"}:
+    raise RuntimeError("AUTH_COOKIE_SAMESITE must be lax, strict, or none")
+# SameSite is based on the site (scheme + registrable domain), not the origin.
+# Thus app.smartspend.ai -> api.smartspend.ai can use Lax with credentialed CORS.
+# Use None only when the frontend and API are truly cross-site (e.g. Netlify/Render defaults).
+SESSION_COOKIE_NAME = "__Host-smartspend_session" if COOKIE_SECURE else "smartspend_session"
+PREAUTH_COOKIE_NAME = "__Host-smartspend_preauth" if COOKIE_SECURE else "smartspend_preauth"
+CSRF_HEADER_NAME = "X-CSRF-Token"
+CSRF_TOKEN_TTL_SECONDS = 15 * 60
+PREAUTH_COOKIE_TTL_SECONDS = 60 * 60
+legacy_bearer_default = "false" if COOKIE_SECURE else "true"
+legacy_bearer_raw = os.getenv("ALLOW_LEGACY_BEARER_AUTH", legacy_bearer_default).strip().lower()
+if legacy_bearer_raw not in {"true", "false"}:
+    raise RuntimeError("ALLOW_LEGACY_BEARER_AUTH must be true or false")
+ALLOW_LEGACY_BEARER_AUTH = legacy_bearer_raw == "true"
+
+
+def _csrf_binding(request: Request, response: Response | None = None):
+    session_token = request.cookies.get(SESSION_COOKIE_NAME)
+    if session_token:
+        return "session", session_token
+    preauth_token = request.cookies.get(PREAUTH_COOKIE_NAME)
+    if not preauth_token:
+        preauth_token = secrets.token_urlsafe(32)
+        if response is not None:
+            response.set_cookie(
+                PREAUTH_COOKIE_NAME, preauth_token,
+                max_age=PREAUTH_COOKIE_TTL_SECONDS, httponly=True,
+                secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE, path="/",
+            )
+    return "preauth", preauth_token
+
+
+def _sign_csrf_token(context: str, binding: str, issued_at: int, nonce: str) -> str:
+    message = f"csrf-v1|{context}|{binding}|{issued_at}|{nonce}".encode()
+    signature = hmac.new(SECRET_KEY.encode(), message, hashlib.sha256).hexdigest()
+    return f"{issued_at}.{nonce}.{signature}"
+
+
+def issue_csrf_token(request: Request, response: Response):
+    context, binding = _csrf_binding(request, response)
+    issued_at = int(time.time())
+    nonce = secrets.token_urlsafe(24)
+    value = _sign_csrf_token(context, binding, issued_at, nonce)
+    response.headers["Cache-Control"] = "no-store"
+    return {"csrf_token": value}
+
+
+def validate_csrf_token(request: Request, value: str, *, now: int | None = None) -> bool:
+    try:
+        issued_at_text, nonce, signature = value.split(".", 2)
+        issued_at = int(issued_at_text)
+    except (AttributeError, TypeError, ValueError):
+        return False
+    current_time = int(time.time()) if now is None else now
+    if issued_at > current_time + 30 or current_time - issued_at > CSRF_TOKEN_TTL_SECONDS:
+        return False
+    context, binding = _csrf_binding(request)
+    expected = _sign_csrf_token(context, binding, issued_at, nonce).rsplit(".", 1)[1]
+    return hmac.compare_digest(expected, signature)
+
+
+def set_session_cookie(response: Response, token: str):
+    response.set_cookie(
+        SESSION_COOKIE_NAME, token, max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        httponly=True, secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE, path="/",
+    )
+    response.headers["Cache-Control"] = "no-store"
+
+
+def clear_auth_cookies(response: Response):
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/", secure=COOKIE_SECURE, httponly=True, samesite=COOKIE_SAMESITE)
+    response.delete_cookie(PREAUTH_COOKIE_NAME, path="/", secure=COOKIE_SECURE, httponly=True, samesite=COOKIE_SAMESITE)
+    response.headers["Cache-Control"] = "no-store"
 
 
 def create_access_token(user_id: int, token_version: int = 0) -> str:
@@ -100,6 +152,9 @@ def create_access_token(user_id: int, token_version: int = 0) -> str:
     payload = {
         "sub": str(user_id),
         "ver": token_version,
+        "iss": "smartspend-api",
+        "aud": "smartspend-app",
+        "iat": datetime.now(timezone.utc),
         "exp": expire,
     }
 
@@ -118,6 +173,7 @@ class RegisterRequest(BaseModel):
     name: str = Field(min_length=2, max_length=80)
     email: str = Field(min_length=5, max_length=254)
     password: str = Field(min_length=12, max_length=72)
+    privacy_notice_version: Literal["2026-12-06-v1"]
 
     @field_validator("name")
     @classmethod
@@ -148,6 +204,9 @@ class UserResponse(BaseModel):
     name: str
     email: str
     monthly_income: float = 0
+    email_verified: bool = False
+    can_manage_privacy: bool = False
+    mfa_enabled: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -162,65 +221,134 @@ router = APIRouter(
 )
 
 
+@router.get("/csrf")
+def csrf_bootstrap(request: Request, response: Response):
+    """Return a short-lived token signed for this pre-auth or authenticated session."""
+    return issue_csrf_token(request, response)
+
+
 # ============================================================
 # REGISTER
 # ============================================================
 
-@router.post("/register", response_model=UserResponse, dependencies=[Depends(limit_registration_attempts)])
+@router.post("/register", status_code=status.HTTP_202_ACCEPTED, dependencies=[Depends(limit_registration_attempts)])
 def register(
     data: RegisterRequest,
     db: Session = Depends(get_db),
 ):
-    existing_user = db.query(User).filter(User.email == data.email).first()
+    limit_registration_account(data.email)
+    # Check for existing user via SECURITY DEFINER function (prevents enumeration via function behavior) - PostgreSQL only
+    if db.bind and db.bind.dialect.name == "postgresql":
+        result = db.execute(
+            text("SELECT * FROM auth_find_user_by_email(:email)"),
+            {"email": data.email}
+        ).mappings().first()
+    else:
+        # Fallback for SQLite tests
+        user_obj = db.query(User).filter(User.email == data.email).first()
+        if user_obj:
+            result = {
+                "id": user_obj.id,
+                "email": user_obj.email,
+                "password_hash": user_obj.password_hash,
+                "mfa_enabled": user_obj.mfa_enabled,
+                "token_version": user_obj.token_version,
+                "email_verified": user_obj.email_verified,
+                "is_privacy_admin": user_obj.is_privacy_admin,
+                "name": user_obj.name,
+                "monthly_income": user_obj.monthly_income,
+            }
+        else:
+            result = None
 
-    if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Email already registered",
+    # Keep this response indistinguishable from the successful registration
+    # path so callers cannot use signup as an account-enumeration endpoint.
+    generic_response = {"message": "If registration can proceed, continue to sign in."}
+    if result:
+        return generic_response
+
+    # Use atomic SECURITY DEFINER function for registration - PostgreSQL only
+    password_hash = hash_password(data.password)
+    if db.bind and db.bind.dialect.name == "postgresql":
+        user_id = db.execute(
+            text("SELECT auth_register_user(:name, :email, :hash, :version)"),
+            {"name": data.name, "email": data.email, "hash": password_hash, "version": data.privacy_notice_version}
+        ).scalar()
+    else:
+        # Fallback for SQLite tests - original registration logic
+        new_user = User(
+            name=data.name,
+            email=data.email,
+            password_hash=password_hash,
         )
-
-    new_user = User(
-        name=data.name,
-        email=data.email,
-        password_hash=hash_password(data.password),
-    )
-
-    default_categories = [
-        ("Food", "expense", "Utensils", "Food, groceries, and meals"),
-        ("Travel", "expense", "Car", "Getting around or travelling"),
-        ("Shopping", "expense", "ShoppingBag", "Things you buy"),
-        ("Home", "expense", "House", "Rent and home costs"),
-        ("Bills", "expense", "Lightbulb", "Electricity, phone, internet, and other bills"),
-        ("Health", "expense", "Pill", "Medicine and health care"),
-        ("Entertainment", "expense", "Gamepad2", "Games, films, and fun activities"),
-        ("Education", "expense", "BookOpen", "Classes, books, and learning"),
-        ("Personal Care", "expense", "SprayCan", "Haircuts and personal care"),
-        ("Other Expenses", "expense", "Package", "Spending that fits no other group"),
-        ("Salary", "income", "Banknote", "Pay from a job"),
-        ("Business Income", "income", "BriefcaseBusiness", "Money earned from a business"),
-        ("Freelance Income", "income", "Laptop", "Money earned from freelance work"),
-        ("Investments", "income", "ChartNoAxesCombined", "Money earned from investments"),
-        ("Gifts", "income", "Gift", "Money received as a gift"),
-        ("Other Income", "income", "HandCoins", "Money received from another source"),
-    ]
-    try:
+        default_categories = [
+            ("Food", "expense", "Utensils", "Food, groceries, and meals"),
+            ("Travel", "expense", "Car", "Getting around or travelling"),
+            ("Shopping", "expense", "ShoppingBag", "Things you buy"),
+            ("Home", "expense", "House", "Rent and home costs"),
+            ("Bills", "expense", "Lightbulb", "Electricity, phone, internet, and other bills"),
+            ("Health", "expense", "Pill", "Medicine and health care"),
+            ("Entertainment", "expense", "Gamepad2", "Games, films, and fun activities"),
+            ("Education", "expense", "BookOpen", "Classes, books, and learning"),
+            ("Personal Care", "expense", "SprayCan", "Haircuts and personal care"),
+            ("Other Expenses", "expense", "Package", "Spending that fits no other group"),
+            ("Salary", "income", "Banknote", "Pay from a job"),
+            ("Business Income", "income", "BriefcaseBusiness", "Money earned from a business"),
+            ("Freelance Income", "income", "Laptop", "Money earned from freelance work"),
+            ("Investments", "income", "ChartNoAxesCombined", "Money earned from investments"),
+            ("Gifts", "income", "Gift", "Money received as a gift"),
+            ("Other Income", "income", "HandCoins", "Money received from another source"),
+        ]
         db.add(new_user)
         db.flush()
+        db.add(ConsentEvent(
+            user_id=new_user.id,
+            purpose="service_notice",
+            action="notice_acknowledged",
+            consent_version="not_applicable",
+            notice_version=data.privacy_notice_version,
+        ))
         for name, kind, icon_key, description in default_categories:
             db.execute(text("""INSERT INTO categories(user_id,name,kind,icon_key,description,is_default,is_active)
                 VALUES(:uid,:name,:kind,:icon,:description,TRUE,TRUE)"""), {
                 "uid": new_user.id, "name": name, "kind": kind,
                 "icon": icon_key, "description": description,
             })
-        db.commit()
-        db.refresh(new_user)
-    except Exception as exc:
-        db.rollback()
-        if "users_email_key" in str(exc) or "unique" in str(exc).lower():
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered") from exc
-        raise HTTPException(status_code=500, detail="Could not finish setting up your account") from exc
+        user_id = new_user.id
 
-    return new_user
+    if user_id == 0:
+        return generic_response
+
+    # Email verification is issued only when encrypted outbox delivery is
+    # configured. Existing users are not silently marked as verified and
+    # verification is not required to keep legacy sign-in working.
+    # Use SECURITY DEFINER function for PostgreSQL, fallback for SQLite (tests)
+    if db.bind and db.bind.dialect.name == "postgresql":
+        raw_token = db.execute(
+            text("SELECT auth_issue_token(:uid, :purpose, :expires)"),
+            {"uid": user_id, "purpose": "email_verification", "expires": datetime.now(timezone.utc) + timedelta(hours=24)}
+        ).scalar()
+    else:
+        # Fallback for SQLite tests - use the original _issue logic
+        from .account_recovery import VERIFY_TTL, _issue
+        new_user = db.query(User).filter(User.id == user_id).first()
+        if new_user:
+            raw_token = _issue(db, new_user, "email_verification", VERIFY_TTL)
+        else:
+            raw_token = None
+
+    if raw_token:
+        # Queue email with the raw token
+        base = os.getenv("FRONTEND_PUBLIC_URL", "").strip().rstrip("/")
+        subject, body, html_body = render_email_template("email_verification", action_url=f"{base}/#verify_token={raw_token}")
+        queue_email(
+            db, event_type="email_verification", recipient=data.email,
+            subject=subject, body=body, html_body=html_body,
+            idempotency_key=f"email_verification:{user_id}:{secrets.token_hex(8)}",
+        )
+        db.commit()
+
+    return generic_response
 
 
 # ============================================================
@@ -231,30 +359,124 @@ def register(
 def login(
     form_data: OAuth2PasswordRequestForm = Depends(),
     db: Session = Depends(get_db),
+    response: Response = None,
+    request: Request = None,
 ):
-    user = (
-        db.query(User)
-        .filter(User.email == form_data.username.strip().lower())
-        .first()
-    )
+    normalized_email = form_data.username.strip().lower()
+    limit_login_account(normalized_email)
+    ip_addr = request_ip(request) if request is not None else None
 
-    if not user:
+    # Use SECURITY DEFINER function for PostgreSQL, fallback for SQLite (tests)
+    if db.bind and db.bind.dialect.name == "postgresql":
+        user_data = db.execute(
+            text("SELECT * FROM auth_find_user_by_email(:email)"),
+            {"email": normalized_email}
+        ).mappings().first()
+    else:
+        # Fallback for SQLite tests - return the session-tracked object
+        user_obj = db.query(User).filter(User.email == normalized_email).first()
+        if not user_obj:
+            log_security_event("auth.login.failed", outcome="failure", ip_address=ip_addr)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password",
+            )
+
+        # Verify password
+        if not verify_password(form_data.password, user_obj.password_hash):
+            log_security_event("auth.login.failed", outcome="failure", user_id=user_obj.id, ip_address=ip_addr, db=db)
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password",
+            )
+
+        user = user_obj
+
+        if user.mfa_enabled:
+            from .mfa import verify_user_mfa_factor
+            mfa_code = request.headers.get("X-MFA-Code", "").strip() if request is not None else ""
+            if not mfa_code or not verify_user_mfa_factor(db, user, mfa_code):
+                log_security_event("auth.login.mfa_required_or_failed", outcome="failure", user_id=user.id, ip_address=ip_addr, db=db)
+                db.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Multi-factor authentication code required",
+                    headers={"X-MFA-Required": "true"},
+                )
+
+        token = create_access_token(user.id, user.token_version)
+        log_security_event("auth.login.success", user_id=user.id, ip_address=ip_addr, db=db)
+        db.commit()
+
+        if response is not None:
+            set_session_cookie(response, token)
+            response.delete_cookie(PREAUTH_COOKIE_NAME, path="/", secure=COOKIE_SECURE, httponly=True, samesite=COOKIE_SAMESITE)
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "user": {
+                "id": user.id,
+                "name": user.name,
+                "email": user.email,
+                "email_verified": user.email_verified,
+                "can_manage_privacy": user.is_privacy_admin,
+                "mfa_enabled": bool(user.mfa_enabled),
+            },
+        }
+
+    if not user_data:
+        log_security_event("auth.login.failed", outcome="failure", ip_address=ip_addr)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
 
+    # Verify password against hash
     if not verify_password(
         form_data.password,
-        user.password_hash,
+        user_data["password_hash"],
     ):
+        log_security_event("auth.login.failed", outcome="failure", user_id=user_data["id"], ip_address=ip_addr, db=db)
+        db.commit()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
 
-    token = create_access_token(user.id, user.token_version or 0)
+    # Create a user-like object for the rest of the login logic
+    user = User(
+        id=user_data["id"],
+        name=user_data["name"],
+        email=user_data["email"],
+        password_hash=user_data["password_hash"],
+        mfa_enabled=user_data["mfa_enabled"],
+        token_version=user_data["token_version"],
+        email_verified=user_data["email_verified"],
+        is_privacy_admin=user_data["is_privacy_admin"],
+        monthly_income=user_data["monthly_income"],
+        mfa_secret_encrypted=user_data.get("mfa_secret_encrypted"),
+    )
 
+    if user.mfa_enabled:
+        from .mfa import verify_user_mfa_factor
+        mfa_code = request.headers.get("X-MFA-Code", "").strip() if request is not None else ""
+        if not mfa_code or not verify_user_mfa_factor(db, user, mfa_code):
+            log_security_event("auth.login.mfa_required_or_failed", outcome="failure", user_id=user.id, ip_address=ip_addr, db=db)
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Multi-factor authentication code required",
+                headers={"X-MFA-Required": "true"},
+            )
+
+    token = create_access_token(user.id, user.token_version or 0)
+    log_security_event("auth.login.success", user_id=user.id, ip_address=ip_addr, db=db)
+    db.commit()
+
+    if response is not None:
+        set_session_cookie(response, token)
+        response.delete_cookie(PREAUTH_COOKIE_NAME, path="/", secure=COOKIE_SECURE, httponly=True, samesite=COOKIE_SAMESITE)
     return {
         "access_token": token,
         "token_type": "bearer",
@@ -262,6 +484,9 @@ def login(
             "id": user.id,
             "name": user.name,
             "email": user.email,
+            "email_verified": user.email_verified,
+            "can_manage_privacy": user.is_privacy_admin,
+            "mfa_enabled": bool(user.mfa_enabled),
         },
     }
 
@@ -271,7 +496,8 @@ def login(
 # ============================================================
 
 def get_current_user(
-    token: str = Depends(oauth2_scheme),
+    request: Request = None,
+    token: str | None = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ):
     credentials_exception = HTTPException(
@@ -282,11 +508,22 @@ def get_current_user(
         },
     )
 
+    # Keep Bearer support during migration for existing non-browser clients.
+    # New browser sessions use an HttpOnly cookie and never receive its JWT in JSON.
+    if not ALLOW_LEGACY_BEARER_AUTH:
+        token = None
+    token = token or (request.cookies.get(SESSION_COOKIE_NAME) if request is not None else None)
+    if not token:
+        raise credentials_exception
+
     try:
         payload = jwt.decode(
             token,
             SECRET_KEY,
             algorithms=[ALGORITHM],
+            audience="smartspend-app",
+            issuer="smartspend-api",
+            options={"require": ["exp", "sub", "ver"]},
         )
 
         user_id = payload.get("sub")
@@ -299,15 +536,55 @@ def get_current_user(
         if not isinstance(token_version, int):
             raise credentials_exception
 
-    except (JWTError, ValueError):
+    except (InvalidTokenError, ValueError):
         raise credentials_exception
 
-    user = db.query(User).filter(User.id == user_id).first()
+    # Use SECURITY DEFINER function for PostgreSQL, fallback for SQLite (tests)
+    if db.bind and db.bind.dialect.name == "postgresql":
+        user_data = db.execute(
+            text("SELECT * FROM auth_find_user_by_id(:uid)"),
+            {"uid": user_id}
+        ).mappings().first()
 
-    if user is None or user.token_version != token_version:
-        raise credentials_exception
+        if user_data is None or user_data["token_version"] != token_version:
+            raise credentials_exception
 
-    return user
+        if db.bind and db.bind.dialect.name == "postgresql":
+            db.execute(text("SELECT set_config('app.current_user_id', :uid, true)"), {"uid": str(user_id)})
+
+        # Return a User object with minimal data from the SECURITY DEFINER function
+        return User(
+            id=user_data["id"],
+            name=user_data["name"],
+            email=user_data["email"],
+            password_hash="",  # Not returned by auth_find_user_by_id
+            mfa_enabled=user_data["mfa_enabled"],
+            token_version=user_data["token_version"],
+            email_verified=user_data["email_verified"],
+            is_privacy_admin=user_data["is_privacy_admin"],
+            monthly_income=user_data["monthly_income"],
+            mfa_secret_encrypted=user_data.get("mfa_secret_encrypted"),
+        )
+    else:
+        # Fallback for SQLite tests - return the session-tracked object
+        user_obj = db.query(User).filter(User.id == user_id).first()
+        if user_obj is None or user_obj.token_version != token_version:
+            raise credentials_exception
+        return user_obj
+
+
+def get_optional_current_user(
+    request: Request = None,
+    token: str | None = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+):
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME) if request is not None else None
+    if not token and not cookie_token:
+        return None
+    try:
+        return get_current_user(request=request, token=token, db=db)
+    except HTTPException:
+        return None
 
 
 @router.get(
@@ -323,8 +600,14 @@ def get_me(
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
 def logout(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User | None = Depends(get_optional_current_user),
+    response: Response = None,
 ):
-    current_user.token_version = (current_user.token_version or 0) + 1
-    db.commit()
+    if current_user is not None:
+        current_user.token_version = (current_user.token_version or 0) + 1
+        db.commit()
+    if response is not None:
+        clear_auth_cookies(response)
+        response.status_code = status.HTTP_204_NO_CONTENT
+        return response
     return Response(status_code=status.HTTP_204_NO_CONTENT)

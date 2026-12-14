@@ -6,6 +6,7 @@ It does not copy or migrate any user records.
 """
 
 import argparse
+import hashlib
 import getpass
 import os
 import sys
@@ -20,7 +21,8 @@ def initialize_empty_database(engine: Engine, *, confirmed_empty_database: bool)
         raise ValueError("Explicit confirmation is required before bootstrapping a database")
 
     from backend.app.database import Base
-    from backend.app.models import finance, tax, transaction, user  # noqa: F401
+    from backend.app.models import finance, privacy, tax, transaction, user, schema_migration  # noqa: F401
+    from backend.app.models.schema_migration import SchemaMigration
 
     with engine.begin() as connection:
         existing_tables = inspect(connection).get_table_names()
@@ -39,6 +41,16 @@ def initialize_empty_database(engine: Engine, *, confirmed_empty_database: bool)
                 "Schema bootstrap did not create every expected table. "
                 "The transaction was rolled back."
             )
+        schema_signature = "|".join(
+            f"{table.name}:{','.join(column.name for column in table.columns)}"
+            for table in sorted(Base.metadata.tables.values(), key=lambda item: item.name)
+        )
+        connection.execute(SchemaMigration.__table__.insert().values(
+            version="bootstrap-current",
+            checksum=hashlib.sha256(schema_signature.encode()).hexdigest(),
+            source="bootstrap",
+            covered_through=11,
+        ))
 
     return len(expected_tables)
 
@@ -76,8 +88,17 @@ def main(argv=None) -> int:
         if not parsed_url.database:
             raise ValueError("The database URL must name a database")
 
+        # Validate Supabase pooler configuration (port 6543 for transaction pooling)
+        # Supabase free tier requires pooler for serverless compatibility
+        if parsed_url.port not in {5432, 6543}:
+            print(
+                f"Warning: Non-standard PostgreSQL port {parsed_url.port}. "
+                "Supabase pooler uses port 6543 (transaction) or 5432 (direct).",
+                file=sys.stderr,
+            )
+
         print(
-            f"Target: hosted PostgreSQL database '{parsed_url.database}'. "
+            f"Target: hosted PostgreSQL database '{parsed_url.database}' on port {parsed_url.port}. "
             "TLS is required; the URL itself will not be displayed."
         )
         confirmation = input(

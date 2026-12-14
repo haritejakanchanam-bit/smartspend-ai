@@ -1,0 +1,86 @@
+import { test, expect } from "@playwright/test";
+
+test.describe("SmartSpend AI Real Browser E2E", () => {
+  test("registration, HttpOnly cookie login, refresh, Privacy Centre, two-user isolation, and logout", async ({ page, browser }, testInfo) => {
+    const consoleErrors = [];
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+    const suffix = `${Date.now()}-${testInfo.project.name}`;
+    const userAEmail = `e2e.usera.${suffix}@example.test`;
+    const userBEmail = `e2e.userb.${suffix}@example.test`;
+    const password = "E2E-Strong-Password-123!";
+
+    // 1. Load app and switch to Create account
+    await page.goto("/");
+    await page.getByRole("button", { name: /create an account/i }).click();
+
+    // Verify privacy notice & links are visible
+    await expect(page.getByText(/Privacy notice before signup/i)).toBeVisible();
+    await page.getByLabel(/Your name/i).fill("E2E User A");
+    await page.getByLabel(/Email/i).fill(userAEmail);
+    await page.getByLabel(/Password/i).fill(password);
+    await page.getByRole("checkbox").check();
+    await page.getByRole("button", { name: /^Create account$/i }).click();
+
+    // 2. Sign in if prompted
+    const signInBtn = page.getByRole("button", { name: /^Sign in$/i });
+    if (await signInBtn.isVisible().catch(() => false)) {
+      await page.getByLabel(/Email/i).fill(userAEmail);
+      await page.getByLabel(/Password/i).fill(password);
+      await signInBtn.click();
+    }
+    await expect(page.locator("button.logout-button")).toBeAttached({ timeout: 15_000 });
+
+    // 3. Verify security invariants: no JWT in localStorage, sessionStorage, or document.cookie
+    const storageTokens = await page.evaluate(() => ({
+      local: localStorage.getItem("smartspend_token"),
+      session: sessionStorage.getItem("smartspend_token"),
+      cookie: document.cookie,
+    }));
+    expect(storageTokens.local).toBeNull();
+    expect(storageTokens.session).toBeNull();
+    expect(storageTokens.cookie).not.toContain("smartspend_session");
+
+    // 4. Refresh page and verify HttpOnly cookie keeps session active
+    await page.reload();
+    await expect(page.locator("button.logout-button")).toBeAttached({ timeout: 15_000 });
+
+    // 5. Two-user isolation check in a separate browser context (User B)
+    const contextB = await browser.newContext();
+    const pageB = await contextB.newPage();
+    await pageB.goto("/");
+    await pageB.getByRole("button", { name: /create an account/i }).click();
+    await pageB.getByLabel(/Your name/i).fill("E2E User B");
+    await pageB.getByLabel(/Email/i).fill(userBEmail);
+    await pageB.getByLabel(/Password/i).fill(password);
+    await pageB.getByRole("checkbox").check();
+    await pageB.getByRole("button", { name: /^Create account$/i }).click();
+    const signInBtnB = pageB.getByRole("button", { name: /^Sign in$/i });
+    if (await signInBtnB.isVisible().catch(() => false)) {
+      await pageB.getByLabel(/Email/i).fill(userBEmail);
+      await pageB.getByLabel(/Password/i).fill(password);
+      await signInBtnB.click();
+    }
+    await expect(pageB.locator("button.logout-button")).toBeAttached({ timeout: 15_000 });
+    await expect(pageB.getByText(userAEmail)).toHaveCount(0);
+    await contextB.close();
+
+    // 6. Logout User A (open mobile drawer if needed)
+    const logoutBtn = page.locator("button.logout-button");
+    if (!(await logoutBtn.isVisible())) {
+      const menuBtn = page.locator("button.menu-toggle, button[aria-label*='menu' i]").first();
+      if (await menuBtn.isVisible().catch(() => false)) {
+        await menuBtn.click();
+      }
+    }
+    await logoutBtn.click({ force: true });
+    await expect(page.getByRole("button", { name: /^Sign in$/i })).toBeVisible({ timeout: 10_000 });
+
+    // Ignore expected initial unauthenticated 401 console noise if any; assert no pageerror/unexpected errors
+    const fatalErrors = consoleErrors.filter((msg) => !msg.includes("401 (Unauthorized)"));
+    expect(fatalErrors).toEqual([]);
+  });
+});

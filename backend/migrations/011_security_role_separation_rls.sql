@@ -81,69 +81,10 @@ EXCEPTION
         RAISE;
 END $$;
 
--- Transfer SECURITY DEFINER function ownership to smartspend_auth
--- All 9 auth functions owned by smartspend_auth (minimum-permission role)
-DO $$
-DECLARE
-    func_names ALIAS FOR TEXT[];
-BEGIN
-    func_names := ARRAY[
-        'auth_find_user_by_email',
-        'auth_find_user_by_id',
-        'auth_register_user',
-        'auth_issue_token',
-        'auth_verify_and_consume_token',
-        'auth_update_user_password',
-        'auth_verify_email',
-        'auth_confirm_email_change',
-        'auth_get_user_for_recovery'
-    ];
-    FOREACH f IN ARRAY func_names
-    LOOP
-        EXECUTE format('ALTER FUNCTION %I(%s) OWNER TO smartspend_auth', f,
-            CASE f
-                WHEN 'auth_find_user_by_email' THEN '(text)'
-                WHEN 'auth_find_user_by_id' THEN '(integer)'
-                WHEN 'auth_register_user' THEN '(text, text, text, text)'
-                WHEN 'auth_issue_token' THEN '(integer, text, timestamptz)'
-                WHEN 'auth_verify_and_consume_token' THEN '(text, text)'
-                WHEN 'auth_update_user_password' THEN '(integer, text)'
-                WHEN 'auth_verify_email' THEN '(integer)'
-                WHEN 'auth_confirm_email_change' THEN '(integer)'
-                WHEN 'auth_get_user_for_recovery' THEN '(text)'
-            END
-        );
-    END LOOP;
-END $$;
-
--- Revoke PUBLIC EXECUTE on all auth functions (already explicit in grants below)
-REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
-
--- Grant EXECUTE on auth functions to smartspend_auth (owner) and app/rls_test roles
-GRANT EXECUTE ON FUNCTION auth_find_user_by_email(text) TO smartspend_auth;
-GRANT EXECUTE ON FUNCTION auth_find_user_by_id(integer) TO smartspend_auth;
-GRANT EXECUTE ON FUNCTION auth_register_user(text, text, text, text) TO smartspend_auth;
-GRANT EXECUTE ON FUNCTION auth_issue_token(integer, text, timestamptz) TO smartspend_auth;
-GRANT EXECUTE ON FUNCTION auth_verify_and_consume_token(text, text) TO smartspend_auth;
-GRANT EXECUTE ON FUNCTION auth_update_user_password(integer, text) TO smartspend_auth;
-GRANT EXECUTE ON FUNCTION auth_verify_email(integer) TO smartspend_auth;
-GRANT EXECUTE ON FUNCTION auth_confirm_email_change(integer) TO smartspend_auth;
-GRANT EXECUTE ON FUNCTION auth_get_user_for_recovery(text) TO smartspend_auth;
-
--- Grant EXECUTE on auth functions to application roles (retain existing access)
-GRANT EXECUTE ON FUNCTION auth_find_user_by_email(text) TO smartspend_app, smartspend_rls_test;
-GRANT EXECUTE ON FUNCTION auth_find_user_by_id(integer) TO smartspend_app, smartspend_rls_test;
-GRANT EXECUTE ON FUNCTION auth_register_user(text, text, text, text) TO smartspend_app, smartspend_rls_test;
-GRANT EXECUTE ON FUNCTION auth_issue_token(integer, text, timestamptz) TO smartspend_app, smartspend_rls_test;
-GRANT EXECUTE ON FUNCTION auth_verify_and_consume_token(text, text) TO smartspend_app, smartspend_rls_test;
-GRANT EXECUTE ON FUNCTION auth_update_user_password(integer, text) TO smartspend_app, smartspend_rls_test;
-GRANT EXECUTE ON FUNCTION auth_verify_email(integer) TO smartspend_app, smartspend_rls_test;
-GRANT EXECUTE ON FUNCTION auth_confirm_email_change(integer) TO smartspend_app, smartspend_rls_test;
-GRANT EXECUTE ON FUNCTION auth_get_user_for_recovery(text) TO smartspend_app, smartspend_rls_test;
-
--- Grant EXECUTE on Base64URL helpers to all three roles (already present below)
--- GRANT EXECUTE ON FUNCTION encode_base64url(bytea) TO smartspend_app, smartspend_rls_test, smartspend_worker;
--- GRANT EXECUTE ON FUNCTION decode_base64url(text) TO smartspend_app, smartspend_rls_test, smartspend_worker;
+-- Functions will be created below and owned by the migration runner (smartspend_test).
+-- GRANT statements for smartspend_auth below assume functions are created and then
+-- ownership is transferred in a follow-up operation if needed.
+-- For now, grant EXECUTE to all roles after functions are defined below.
 
 -- ------------------------------------------------------------
 -- 2. Schema Usage
@@ -161,6 +102,8 @@ GRANT SELECT, INSERT, UPDATE ON
     tax_deductions, tax_payments, gst_invoices,
     consent_events, privacy_requests, privacy_request_history,
     one_time_tokens, mfa_recovery_codes
+TO smartspend_app, smartspend_rls_test;
+
 REVOKE DELETE ON users FROM smartspend_app, smartspend_rls_test;
 REVOKE DELETE ON security_audit_logs FROM smartspend_app, smartspend_rls_test;
 GRANT SELECT, INSERT, UPDATE ON security_audit_logs,
@@ -466,10 +409,10 @@ DECLARE
 BEGIN
     -- Validate inputs
     IF length(p_token) < 32 OR length(p_token) > 160 THEN
-        RETURN QUERY SELECT 0, NULL;
+        RETURN QUERY SELECT 0, NULL::character varying(254);
     END IF;
     IF p_purpose NOT IN ('password_reset', 'email_verification', 'email_change') THEN
-        RETURN QUERY SELECT 0, NULL;
+        RETURN QUERY SELECT 0, NULL::character varying(254);
     END IF;
 
     v_token_hash := encode(sha256(p_token::bytea), 'hex');
@@ -484,7 +427,7 @@ BEGIN
     FOR UPDATE;
 
     IF NOT FOUND THEN
-        RETURN QUERY SELECT 0, NULL;
+        RETURN QUERY SELECT 0, NULL::character varying(254);
     END IF;
 
     -- Get user (for email_change, need pending_email)
@@ -494,7 +437,7 @@ BEGIN
     FOR UPDATE;
 
     IF NOT FOUND THEN
-        RETURN QUERY SELECT 0, NULL;
+        RETURN QUERY SELECT 0, NULL::character varying(254);
     END IF;
 
     -- Consume token
@@ -618,8 +561,8 @@ BEGIN
             'CREATE POLICY user_isolation_policy ON %I
              FOR ALL
              TO smartspend_app, smartspend_rls_test
-             USING (user_id = NULLIF(current_setting(''app.current_user_id'', true), '''')::integer)
-             WITH CHECK (user_id = NULLIF(current_setting(''app.current_user_id'', true), '''')::integer)',
+             USING (user_id = NULLIF(current_setting(''app.current_user_id'', false), '''')::integer)
+             WITH CHECK (user_id = NULLIF(current_setting(''app.current_user_id'', false), '''')::integer)',
             tbl
         );
     END LOOP;
@@ -635,14 +578,14 @@ ALTER TABLE users ENABLE ROW LEVEL SECURITY;
 CREATE POLICY users_own_record ON users
     FOR ALL
     TO smartspend_app, smartspend_rls_test
-    USING (id = NULLIF(current_setting('app.current_user_id', true), '')::integer)
-    WITH CHECK (id = NULLIF(current_setting('app.current_user_id', true), '')::integer);
+    USING (id = NULLIF(current_setting('app.current_user_id', false), '')::integer)
+    WITH CHECK (id = NULLIF(current_setting('app.current_user_id', false), '')::integer);
 
 CREATE POLICY users_registration ON users
     FOR INSERT
     TO smartspend_app, smartspend_rls_test
-    WITH CHECK (NULLIF(current_setting('app.current_user_id', true), '') IS NULL
-                OR id = NULLIF(current_setting('app.current_user_id', true), '')::integer);
+    WITH CHECK (NULLIF(current_setting('app.current_user_id', false), '') IS NULL
+                OR id = NULLIF(current_setting('app.current_user_id', false), '')::integer);
 
 -- NO DELETE policy for smartspend_app (account deletion requires admin or special flow)
 
@@ -652,14 +595,14 @@ ALTER TABLE one_time_tokens ENABLE ROW LEVEL SECURITY;
 CREATE POLICY one_time_tokens_own ON one_time_tokens
     FOR ALL
     TO smartspend_app, smartspend_rls_test
-    USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer)
-    WITH CHECK (user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer);
+    USING (user_id = NULLIF(current_setting('app.current_user_id', false), '')::integer)
+    WITH CHECK (user_id = NULLIF(current_setting('app.current_user_id', false), '')::integer);
 
 CREATE POLICY one_time_tokens_insert ON one_time_tokens
     FOR INSERT
     TO smartspend_app, smartspend_rls_test
-    WITH CHECK (NULLIF(current_setting('app.current_user_id', true), '') IS NULL
-                OR user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer);
+    WITH CHECK (NULLIF(current_setting('app.current_user_id', false), '') IS NULL
+                OR user_id = NULLIF(current_setting('app.current_user_id', false), '')::integer);
 
 -- mfa_recovery_codes
 ALTER TABLE mfa_recovery_codes ENABLE ROW LEVEL SECURITY;
@@ -667,19 +610,19 @@ ALTER TABLE mfa_recovery_codes ENABLE ROW LEVEL SECURITY;
 CREATE POLICY mfa_recovery_codes_own ON mfa_recovery_codes
     FOR ALL
     TO smartspend_app, smartspend_rls_test
-    USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer)
-    WITH CHECK (user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer);
+    USING (user_id = NULLIF(current_setting('app.current_user_id', false), '')::integer)
+    WITH CHECK (user_id = NULLIF(current_setting('app.current_user_id', false), '')::integer);
 
 CREATE POLICY mfa_recovery_codes_insert ON mfa_recovery_codes
     FOR INSERT
     TO smartspend_app, smartspend_rls_test
-    WITH CHECK (NULLIF(current_setting('app.current_user_id', true), '') IS NULL
-                OR user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer);
+    WITH CHECK (NULLIF(current_setting('app.current_user_id', false), '') IS NULL
+                OR user_id = NULLIF(current_setting('app.current_user_id', false), '')::integer);
 
 CREATE POLICY mfa_recovery_codes_delete ON mfa_recovery_codes
     FOR DELETE
     TO smartspend_app, smartspend_rls_test
-    USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer);
+    USING (user_id = NULLIF(current_setting('app.current_user_id', false), '')::integer);
 
 -- security_audit_logs
 ALTER TABLE security_audit_logs ENABLE ROW LEVEL SECURITY;
@@ -687,13 +630,13 @@ ALTER TABLE security_audit_logs ENABLE ROW LEVEL SECURITY;
 CREATE POLICY security_audit_logs_own ON security_audit_logs
     FOR SELECT
     TO smartspend_app, smartspend_rls_test
-    USING (user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer);
+    USING (user_id = NULLIF(current_setting('app.current_user_id', false), '')::integer);
 
 CREATE POLICY security_audit_logs_insert ON security_audit_logs
     FOR INSERT
     TO smartspend_app, smartspend_rls_test
-    WITH CHECK (NULLIF(current_setting('app.current_user_id', true), '') IS NULL
-                OR user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer);
+    WITH CHECK (NULLIF(current_setting('app.current_user_id', false), '') IS NULL
+                OR user_id = NULLIF(current_setting('app.current_user_id', false), '')::integer);
 
 -- privacy_request_history
 ALTER TABLE privacy_request_history ENABLE ROW LEVEL SECURITY;
@@ -704,16 +647,16 @@ CREATE POLICY privacy_request_history_own ON privacy_request_history
     USING (
         request_id IN (
             SELECT id FROM privacy_requests
-            WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer
+            WHERE user_id = NULLIF(current_setting('app.current_user_id', false), '')::integer
         )
-        OR actor_user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer
+        OR actor_user_id = NULLIF(current_setting('app.current_user_id', false), '')::integer
     );
 
 CREATE POLICY privacy_request_history_insert ON privacy_request_history
     FOR INSERT
     TO smartspend_app, smartspend_rls_test
-    WITH CHECK (NULLIF(current_setting('app.current_user_id', true), '') IS NULL
-                OR actor_user_id = NULLIF(current_setting('app.current_user_id', true), '')::integer);
+    WITH CHECK (NULLIF(current_setting('app.current_user_id', false), '') IS NULL
+                OR actor_user_id = NULLIF(current_setting('app.current_user_id', false), '')::integer);
 
 -- savings_goals (legacy) — RLS enabled, NO policies for app roles
 ALTER TABLE savings_goals ENABLE ROW LEVEL SECURITY;

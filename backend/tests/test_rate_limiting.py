@@ -1,0 +1,95 @@
+import os
+import threading
+import unittest
+from collections import defaultdict
+
+from fastapi import HTTPException
+
+from app.rate_limiting import RateLimiter, build_rate_limiter, limit_registration_account
+
+
+class SharedCounterBackend:
+    """Atomic shared fake used to model independent worker processes."""
+    def __init__(self):
+        self.counts = defaultdict(int)
+        self.lock = threading.Lock()
+
+    def increment(self, key, window_seconds):
+        with self.lock:
+            self.counts[key] += 1
+            return self.counts[key], window_seconds
+
+
+class UnavailableBackend:
+    def increment(self, key, window_seconds):
+        raise ConnectionError("offline")
+
+
+class RateLimitingTests(unittest.TestCase):
+    def test_two_worker_limiters_share_atomic_rate_limit_state(self):
+        shared = SharedCounterBackend()
+        worker_a = RateLimiter(shared)
+        worker_b = RateLimiter(shared)
+        worker_a.enforce("login", "person@example.test", 2, 60)
+        worker_b.enforce("login", "person@example.test", 2, 60)
+        with self.assertRaises(HTTPException) as limited:
+            worker_a.enforce("login", "person@example.test", 2, 60)
+        self.assertEqual(limited.exception.status_code, 429)
+        self.assertIn("Retry-After", limited.exception.headers)
+        key = next(iter(shared.counts))
+        self.assertNotIn("person@example.test", key)
+
+    def test_signup_is_limited_per_normalized_account_without_raw_email_key(self):
+        from app import rate_limiting
+
+        previous = rate_limiting.AUTH_SIGNUP_ACCOUNT_RATE_LIMIT_PER_HOUR
+        rate_limiting.AUTH_SIGNUP_ACCOUNT_RATE_LIMIT_PER_HOUR = 1
+        limiter = rate_limiting.rate_limiter
+        try:
+            limiter.clear_for_tests()
+            limit_registration_account(" PERSON@example.test ")
+            with self.assertRaises(HTTPException) as limited:
+                limit_registration_account("person@example.test")
+            self.assertEqual(limited.exception.status_code, 429)
+            self.assertNotIn("person@example.test", next(iter(limiter.store._values)))
+        finally:
+            limiter.clear_for_tests()
+            rate_limiting.AUTH_SIGNUP_ACCOUNT_RATE_LIMIT_PER_HOUR = previous
+
+    def test_shared_backend_outage_fails_closed_without_local_fallback(self):
+        limiter = RateLimiter(UnavailableBackend())
+        with self.assertRaises(HTTPException) as unavailable:
+            limiter.enforce("login", "person@example.test", 5, 60)
+        self.assertEqual(unavailable.exception.status_code, 503)
+
+    def test_production_refuses_to_start_without_shared_redis(self):
+        previous = {key: os.environ.get(key) for key in ("APP_ENV", "REDIS_URL")}
+        try:
+            os.environ["APP_ENV"] = "production"
+            os.environ.pop("REDIS_URL", None)
+            with self.assertRaisesRegex(RuntimeError, "REDIS_URL is required"):
+                build_rate_limiter()
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_staging_refuses_to_start_without_shared_redis(self):
+        previous = {key: os.environ.get(key) for key in ("APP_ENV", "REDIS_URL")}
+        try:
+            os.environ["APP_ENV"] = "staging"
+            os.environ.pop("REDIS_URL", None)
+            with self.assertRaisesRegex(RuntimeError, "REDIS_URL is required"):
+                build_rate_limiter()
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,17 +23,17 @@ you must create a new test account after deployment; it will not contain your
 local accounts or records. Never use `localhost` in Render's `DATABASE_URL`.
 No local financial data will be migrated as part of this deployment.
 
-For a free test database, Neon Free is one PostgreSQL option. Its current plan
-has usage limits and scales compute to zero after inactivity; do not mistake
-it for a 24/7 database or a backup plan. Use its TLS connection URL in Render.
+For a free test database, **Supabase Free** is the recommended PostgreSQL option. Its current plan
+has a 500 MB database limit and scales compute to zero after inactivity; do not mistake
+it for a 24/7 database or a backup plan. Use the **transaction pooler** TLS connection URL (port 6543).
 Avoid Render Free Postgres for retained data: it expires after 30 days and has
-no backups. Check current limits before creating an account: [Neon plans](https://neon.com/docs/introduction/plans), [Neon scale to zero](https://neon.com/docs/introduction/scale-to-zero), [Render free services](https://render.com/docs/free).
+no backups. Check current limits before creating an account: [Supabase plans](https://supabase.com/pricing), [Supabase connection pooling](https://supabase.com/docs/guides/database/connecting-to-postgres#connection-pooling), [Render free services](https://render.com/docs/free).
 
-The repo contains incremental migrations `001` through `006`, but no automatic
-migration-history runner. Those numbered migrations assume existing `users`
+The repo contains incremental migrations `001` through `007` and a dry-run-first,
+checksummed staging migration runner. The older numbered migrations assume existing `users`
 and `expenses` tables and are for upgrading a legacy database.
 
-After creating a new, empty Neon project, the one-time bootstrap refuses to run
+After creating a new, empty Supabase project, the one-time bootstrap refuses to run
 if it finds any existing table. From the repository root, run:
 
 ```powershell
@@ -51,16 +51,18 @@ original table intact. See `backend/migrations/README.md`.
 
 ## 2. Create the test database
 
-1. In Neon, create a new PostgreSQL project dedicated to SmartSpend testing.
-   The test project created for this setup uses Singapore; the Render API
-   blueprint is configured for the same region to reduce database latency.
-2. Copy its pooled or direct TLS connection string into the bootstrap prompt
-   below. This is a secret: do not paste it into chat, GitHub, or Netlify.
+1. In Supabase, create a new PostgreSQL project dedicated to SmartSpend testing.
+   Select the Singapore region (ap-southeast-1) to match the Render API
+   blueprint region and minimize latency.
+2. In Supabase dashboard, go to **Settings → Database → Connection pooling**.
+   Enable **Transaction pooler** (port 6543). Copy the pooler connection string.
+   Format: `postgresql://postgres.<project_ref>:<password>@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres?sslmode=require`
+   This is a secret: do not paste it into chat, GitHub, or Netlify.
 3. Run the bootstrap command above in PowerShell. At the hidden prompt, enter
-   the Neon connection string. Confirm the displayed database name before the
-   script creates the schema. The script refuses non-empty databases.
-4. Keep the Neon connection string available for the Render secret field. The
-   bootstrap script does not save it to the repository or print it.
+   the Supabase pooler connection string. Confirm the displayed database name
+   before the script creates the schema. The script refuses non-empty databases.
+4. Keep the Supabase pooler connection string available for the Render secret
+   field. The bootstrap script does not save it to the repository or print it.
 
 ## 3. Deploy the API on Render
 
@@ -69,8 +71,8 @@ original table intact. See `backend/migrations/README.md`.
 2. Render reads `render.yaml` and creates only the `smartspend-api` web service.
    It asks for `DATABASE_URL` and `FRONTEND_ORIGINS`; enter them in Render's
    private environment-variable fields. The generated JWT key stays in Render.
-3. Use the same Neon TLS connection URL that you used for the bootstrap. The
-   backend requires TLS for production PostgreSQL connections and adds
+3. Use the same Supabase pooler TLS connection URL that you used for the bootstrap.
+   The backend requires TLS for production PostgreSQL connections and adds
    `sslmode=require` when it is missing. Keep the URL private; never put it in
    GitHub or Netlify.
 4. Set `FRONTEND_ORIGINS` to the exact Netlify origin, for example
@@ -84,29 +86,73 @@ original table intact. See `backend/migrations/README.md`.
    inactivity and has limited compute, so expect a cold start on the first
    request after sleep. It is suitable only for a test/hobby launch, not a
    24/7 financial service.
-7. Keep `FORWARDED_ALLOW_IPS=*` for this Render web service. Render routes
-   public requests through its edge/load balancer, and Uvicorn needs the
-   forwarded client address for per-IP authentication limits. Reassess this
-   trust setting if you move the API to another host or change its network
-   exposure.
+7. Do not enable trust for arbitrary forwarded headers. The API uses the
+   direct ASGI peer address and per-account limits. Add trusted proxy handling
+   only if Render documents a stable, verifiable proxy range for this service.
 
 ## Required environment variables
 
 | Variable | Set on | Purpose |
 | --- | --- | --- |
 | `APP_ENV=production` | Render | Enables production validation. |
-| `DATABASE_URL` | Render, secret | The bootstrapped Neon test database URL with TLS; never use `localhost`. |
+| `DATABASE_URL` | Render, secret | The bootstrapped Supabase pooler URL (port 6543) with TLS; never use `localhost`. Format: `postgresql://postgres.<ref>:<pwd>@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres?sslmode=require` |
 | `FRONTEND_ORIGINS` | Render | Comma-separated exact HTTPS origins for the Netlify site and owned custom domain. |
-| `JWT_SECRET_KEY` | Render, secret | Signing key; the Blueprint generates one. Never copy it to Netlify. |
+| `JWT_SECRET_KEY` | Render, secret | Signing key; generate once and store as static secret (not `generateValue`). Never copy to Netlify. |
 | `JWT_ACCESS_TOKEN_MINUTES=60` | Render | Access-token lifetime. |
+| `AUTH_COOKIE_SAMESITE=lax` | Render | Same-site topology (`app.smartspend.ai` → `api.smartspend.ai`); Secure + HttpOnly + Lax. |
+| `ALLOW_LEGACY_BEARER_AUTH=false` | Render | Keeps production API authentication cookie-only; enable only temporarily for a reviewed non-browser client migration. |
 | `AUTH_RATE_LIMIT_PER_MINUTE=10` | Render | Per-IP signup and login attempt limit. |
+| `AUTH_ACCOUNT_RATE_LIMIT_PER_MINUTE=5` | Render | Per-account login attempt limit; identity is hashed in Redis keys. |
+| `AUTH_SIGNUP_ACCOUNT_RATE_LIMIT_PER_HOUR=5` | Render | Per-account registration attempt limit. |
+| `AUTH_RECOVERY_RATE_LIMIT_PER_HOUR=5` | Render | Per-IP and per-identity password recovery and verification throttling. |
+| `PRIVACY_RATE_LIMIT_PER_HOUR=10` | Render | Per-IP and per-account limits on sensitive privacy operations. |
+| `REDIS_URL` | Render, secret | Upstash `rediss://` TLS URL for shared rate limiting; required in staging/production. |
 | `DB_CONNECT_TIMEOUT_SECONDS=5` | Render | Bounds database connection wait time. |
-| `FORWARDED_ALLOW_IPS=*` | Render only | Lets Uvicorn use the client IP forwarded by Render's proxy. Keep the API behind Render's ingress. |
+| `DB_POOL_SIZE=2` | Render | SQLAlchemy pool size for Supabase free tier (60 connection limit). |
+| `DB_MAX_OVERFLOW=3` | Render | SQLAlchemy max overflow connections. |
+| `DB_POOL_TIMEOUT=10` | Render | Seconds to wait for pool connection. |
+| `DB_POOL_RECYCLE=1800` | Render | Recycle connections every 30 min (below Supabase idle timeout). |
 | `PORT` | Render provides | Port the Dockerized API listens on; do not set manually. |
-| `VITE_API_BASE_URL` | Netlify, public | HTTPS API origin only (for example `https://api.example.com`), no path or trailing slash. It is compiled into public frontend code. |
+| `VITE_API_BASE_URL` | Netlify, public | HTTPS API origin only (e.g., `https://api.smartspend.ai`), no path/trailing slash. |
+| `FRONTEND_PUBLIC_URL` | Render | Exact HTTPS frontend origin used in recovery/verification links. |
+| `EMAIL_PROVIDER=resend` | Render | Use Resend API for transactional email. |
+| `EMAIL_API_KEY` | Render, secret | Resend API key. |
+| `EMAIL_SENDER` | Render | Verified sender (e.g., `SmartSpend AI <no-reply@smartspend.ai>`). |
+| `EMAIL_REPLY_TO` | Render, optional | Support reply-to address. |
+| `OUTBOX_ENCRYPTION_KEY` | Render, secret | Fernet key protecting queued message payloads (generate once, store static). |
+| `PRIVACY_CONTACT_EMAIL` | Render | Monitored contact for privacy-request alerts. |
+| `RETENTION_AUTH_TOKENS_DAYS`, `RETENTION_DELIVERED_OUTBOX_DAYS` | Render | Optional approved periods; leave unset until approved. No automatic cleanup. |
+| `MFA_ENCRYPTION_KEY` | Render, secret | Fernet key for encrypting MFA secrets (generate once, store static). |
 
 Never set `DATABASE_URL`, `JWT_SECRET_KEY`, or any database credential in
 Netlify, a `VITE_*` value, source code, or GitHub.
+
+Browser authentication uses an HttpOnly session cookie and CSRF token. Configure
+`FRONTEND_ORIGINS` with exact HTTPS origins, without a trailing slash or path.
+Credentialed CORS is restricted to those origins. For staging, use sibling
+custom hosts such as `app-staging.smartspend.ai` and
+`api-staging.smartspend.ai`; they are cross-origin but same-site, so
+`AUTH_COOKIE_SAMESITE=lax` is compatible with credentialed fetch. The stated
+`app.smartspend.ai` / `api.smartspend.ai` layout is also same-site. Secure,
+host-only `__Host-` cookies remain on the API host; JavaScript cannot read the
+session cookie. Do not use Lax when testing on Netlify/Render default hostnames,
+which are cross-site. Set `none` only for that temporary topology; browsers that
+block third-party cookies may still prevent sign-in. Browser-test the actual
+staging hosts before approval.
+
+The separate staging Render blueprint is `render.staging.yaml`. It sets
+`APP_ENV=staging`, enforcing HTTPS origins, secure cookies, PostgreSQL TLS,
+and shared Redis rate limiting. Create a
+separate staging database and use its connection string only in that service's
+private `DATABASE_URL`. Before a migration, take a provider snapshot or
+`pg_dump` backup of staging, verify the target host/database identity without
+printing credentials, then apply the migration once. Restore that backup into a
+separate empty staging database and verify the application and privacy flows
+against the restored copy. Existing databases without a migration ledger are
+intentionally blocked for history review and a separately reviewed baseline.
+The empty
+database bootstrap already creates all current model tables, including the
+privacy tables, so do not also apply migration 007 to a bootstrapped database.
 
 After the first deployment, copy the Render service URL, such as
 `https://smartspend-api.onrender.com`. Verify it in a browser or terminal:
@@ -161,3 +207,44 @@ Before announcing the site, test the real deployed URLs over HTTPS:
 
 The public deployment is not complete until these live checks pass. This guide
 does not run migrations or transfer data automatically.
+
+## Recovery mail, privacy operations, and retention
+
+Migration 008 must be backed up, rehearsed, and applied to a separate staging
+database before the new columns/tables are used. It does not silently mark
+existing accounts verified or block legacy login. Password reset uses a
+30-minute one-time token; verification uses a 24-hour token. Tokens are hashed
+in PostgreSQL and placed in URL fragments. Without `OUTBOX_ENCRYPTION_KEY` and
+an HTTPS `FRONTEND_PUBLIC_URL`, the application does not issue a usable email
+token. With the key configured, payloads are encrypted in the outbox but wait
+until a provider is configured and the worker is run.
+
+Generate an outbox key privately and paste it directly into Render's private
+secret UI. Do not put it in chat, GitHub, Netlify, or a `VITE_*` variable:
+
+```powershell
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Configure SMTP with the provider's verified sender and TLS submission endpoint.
+The bounded worker is not scheduled by these files. Configure and monitor an
+approved staging scheduler before expecting delivery. Delivery is not claimed
+until a real test email arrives and the outbox row reports `delivered`.
+
+No operator role is pre-created. After migration, assign one only to a verified
+staging account with the staging-only command:
+
+```powershell
+$env:APP_ENV = "staging"
+python -m backend.scripts.bootstrap_privacy_admin --target staging --email OPERATOR_EMAIL
+```
+
+The command requires the existing account to be email-verified and asks for a
+typed database name and explicit role confirmation. Do not point it at a
+production database.
+
+Retention cleanup is dry-run by default and only considers expired auth tokens
+and old delivered outbox entries. The retention periods have no defaults; do
+not configure or execute cleanup until the service owner and counsel approve
+the periods and staging backup/restore is proven. No automatic cleanup schedule
+is included.

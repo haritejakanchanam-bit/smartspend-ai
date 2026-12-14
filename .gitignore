@@ -32,3 +32,13 @@ pnpm-debug.log*
 # OS
 .DS_Store
 Thumbs.db
+
+# Security tooling reports
+security/reports/
+
+# Temporary and test artifacts
+test-results/
+NIGHTLY.lock
+=
+=*
+*.bak

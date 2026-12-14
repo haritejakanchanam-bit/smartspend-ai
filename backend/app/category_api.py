@@ -36,7 +36,7 @@ class TransactionCreate(BaseModel):
     description: str = Field(min_length=1, max_length=240)
     transaction_date: date
     payment_method: Optional[str] = Field(default=None, max_length=80)
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=2000)
 
 
 class TransactionUpdate(BaseModel):
@@ -45,7 +45,7 @@ class TransactionUpdate(BaseModel):
     description: Optional[str] = Field(default=None, min_length=1, max_length=240)
     transaction_date: Optional[date] = None
     payment_method: Optional[str] = Field(default=None, max_length=80)
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=2000)
 
 
 def month_span(today: date):
