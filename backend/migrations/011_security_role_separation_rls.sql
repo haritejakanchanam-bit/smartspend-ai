@@ -5,6 +5,12 @@
 BEGIN;
 
 -- ------------------------------------------------------------
+-- 1. Extensions
+-- ------------------------------------------------------------
+-- pgcrypto is required for cryptographic operations in auth functions
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- ------------------------------------------------------------
 -- 1. Create Roles (PostgreSQL 14 compatible)
 -- ------------------------------------------------------------
 -- Use DO block with EXCEPTION handling for idempotency
@@ -58,6 +64,88 @@ END $$;
 -- Expected: all three roles have rolsuper=f, rolbypassrls=f, rolcanlogin=t
 
 -- ------------------------------------------------------------
+-- 1b. Create smartspend_auth role (SECURITY DEFINER function owner)
+-- ------------------------------------------------------------
+-- smartspend_auth: NOLOGIN, NOSUPERUSER, NOBYPASSRLS, minimum table permissions
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'smartspend_auth') THEN
+        CREATE ROLE smartspend_auth WITH
+            NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+    ELSE
+        ALTER ROLE smartspend_auth WITH
+            NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION;
+    END IF;
+EXCEPTION
+    WHEN others THEN
+        RAISE;
+END $$;
+
+-- Transfer SECURITY DEFINER function ownership to smartspend_auth
+-- All 9 auth functions owned by smartspend_auth (minimum-permission role)
+DO $$
+DECLARE
+    func_names ALIAS FOR TEXT[];
+BEGIN
+    func_names := ARRAY[
+        'auth_find_user_by_email',
+        'auth_find_user_by_id',
+        'auth_register_user',
+        'auth_issue_token',
+        'auth_verify_and_consume_token',
+        'auth_update_user_password',
+        'auth_verify_email',
+        'auth_confirm_email_change',
+        'auth_get_user_for_recovery'
+    ];
+    FOREACH f IN ARRAY func_names
+    LOOP
+        EXECUTE format('ALTER FUNCTION %I(%s) OWNER TO smartspend_auth', f,
+            CASE f
+                WHEN 'auth_find_user_by_email' THEN '(text)'
+                WHEN 'auth_find_user_by_id' THEN '(integer)'
+                WHEN 'auth_register_user' THEN '(text, text, text, text)'
+                WHEN 'auth_issue_token' THEN '(integer, text, timestamptz)'
+                WHEN 'auth_verify_and_consume_token' THEN '(text, text)'
+                WHEN 'auth_update_user_password' THEN '(integer, text)'
+                WHEN 'auth_verify_email' THEN '(integer)'
+                WHEN 'auth_confirm_email_change' THEN '(integer)'
+                WHEN 'auth_get_user_for_recovery' THEN '(text)'
+            END
+        );
+    END LOOP;
+END $$;
+
+-- Revoke PUBLIC EXECUTE on all auth functions (already explicit in grants below)
+REVOKE EXECUTE ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
+
+-- Grant EXECUTE on auth functions to smartspend_auth (owner) and app/rls_test roles
+GRANT EXECUTE ON FUNCTION auth_find_user_by_email(text) TO smartspend_auth;
+GRANT EXECUTE ON FUNCTION auth_find_user_by_id(integer) TO smartspend_auth;
+GRANT EXECUTE ON FUNCTION auth_register_user(text, text, text, text) TO smartspend_auth;
+GRANT EXECUTE ON FUNCTION auth_issue_token(integer, text, timestamptz) TO smartspend_auth;
+GRANT EXECUTE ON FUNCTION auth_verify_and_consume_token(text, text) TO smartspend_auth;
+GRANT EXECUTE ON FUNCTION auth_update_user_password(integer, text) TO smartspend_auth;
+GRANT EXECUTE ON FUNCTION auth_verify_email(integer) TO smartspend_auth;
+GRANT EXECUTE ON FUNCTION auth_confirm_email_change(integer) TO smartspend_auth;
+GRANT EXECUTE ON FUNCTION auth_get_user_for_recovery(text) TO smartspend_auth;
+
+-- Grant EXECUTE on auth functions to application roles (retain existing access)
+GRANT EXECUTE ON FUNCTION auth_find_user_by_email(text) TO smartspend_app, smartspend_rls_test;
+GRANT EXECUTE ON FUNCTION auth_find_user_by_id(integer) TO smartspend_app, smartspend_rls_test;
+GRANT EXECUTE ON FUNCTION auth_register_user(text, text, text, text) TO smartspend_app, smartspend_rls_test;
+GRANT EXECUTE ON FUNCTION auth_issue_token(integer, text, timestamptz) TO smartspend_app, smartspend_rls_test;
+GRANT EXECUTE ON FUNCTION auth_verify_and_consume_token(text, text) TO smartspend_app, smartspend_rls_test;
+GRANT EXECUTE ON FUNCTION auth_update_user_password(integer, text) TO smartspend_app, smartspend_rls_test;
+GRANT EXECUTE ON FUNCTION auth_verify_email(integer) TO smartspend_app, smartspend_rls_test;
+GRANT EXECUTE ON FUNCTION auth_confirm_email_change(integer) TO smartspend_app, smartspend_rls_test;
+GRANT EXECUTE ON FUNCTION auth_get_user_for_recovery(text) TO smartspend_app, smartspend_rls_test;
+
+-- Grant EXECUTE on Base64URL helpers to all three roles (already present below)
+-- GRANT EXECUTE ON FUNCTION encode_base64url(bytea) TO smartspend_app, smartspend_rls_test, smartspend_worker;
+-- GRANT EXECUTE ON FUNCTION decode_base64url(text) TO smartspend_app, smartspend_rls_test, smartspend_worker;
+
+-- ------------------------------------------------------------
 -- 2. Schema Usage
 -- ------------------------------------------------------------
 GRANT USAGE ON SCHEMA public TO smartspend_app, smartspend_rls_test, smartspend_worker;
@@ -65,12 +153,17 @@ GRANT USAGE ON SCHEMA public TO smartspend_app, smartspend_rls_test, smartspend_
 -- ------------------------------------------------------------
 -- 3. Table Privileges - User-Owned Tables (19 tables)
 -- ------------------------------------------------------------
-GRANT SELECT, INSERT, UPDATE, DELETE ON
+-- DELETE explicitly restricted for users and security_audit_logs
+-- (account deletion and audit log cleanup use controlled functions, not direct DELETE)
+GRANT SELECT, INSERT, UPDATE ON
     categories, expenses, income_transactions, budgets,
     user_savings_goals, tax_profiles, tax_income_records,
     tax_deductions, tax_payments, gst_invoices,
     consent_events, privacy_requests, privacy_request_history,
-    one_time_tokens, mfa_recovery_codes, security_audit_logs,
+    one_time_tokens, mfa_recovery_codes
+REVOKE DELETE ON users FROM smartspend_app, smartspend_rls_test;
+REVOKE DELETE ON security_audit_logs FROM smartspend_app, smartspend_rls_test;
+GRANT SELECT, INSERT, UPDATE ON security_audit_logs,
     users
 TO smartspend_app, smartspend_rls_test;
 
@@ -361,7 +454,7 @@ CREATE OR REPLACE FUNCTION auth_verify_and_consume_token(
     p_token text,
     p_purpose text
 )
-RETURNS TABLE (user_id integer, email text)
+RETURNS TABLE (user_id integer, email character varying(254))
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = pg_catalog, public
