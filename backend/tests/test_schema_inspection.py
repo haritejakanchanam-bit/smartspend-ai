@@ -1,6 +1,19 @@
+import os
+
 import unittest
 
 from sqlalchemy import create_engine
+
+
+# CRITICAL: Set environment variables BEFORE importing backend.app modules.
+# The database engine and application are initialized at import time, so
+# DATABASE_URL must be set before importing database.py or main.py.
+os.environ["APP_ENV"] = "test"
+os.environ["DATABASE_URL"] = "sqlite:///:memory:schema_inspection.db"
+os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-chars-long"
+# Explicitly set REDIS_URL to empty string to prevent load_dotenv from loading the .env value
+# This ensures in-memory rate limiter is used in tests
+os.environ["REDIS_URL"] = ""
 
 from app.database import Base
 from app.models import finance, privacy, schema_migration, tax, transaction, user  # noqa: F401

@@ -34,7 +34,7 @@ def discover_migrations(directory: Path = MIGRATIONS_DIR):
 
 
 def _ledger_rows(connection):
-    from backend.app.models.schema_migration import SchemaMigration
+    from app.models.schema_migration import SchemaMigration
 
     if not inspect(connection).has_table(SchemaMigration.__tablename__):
         return None
@@ -92,7 +92,7 @@ def apply_pending(engine, *, directory: Path = MIGRATIONS_DIR):
             if state != "pending":
                 continue
             connection.exec_driver_sql(strip_transaction_wrappers(migration["sql"]))
-            from backend.app.models.schema_migration import SchemaMigration
+            from app.models.schema_migration import SchemaMigration
             connection.execute(SchemaMigration.__table__.insert().values(
                 version=migration["version"], checksum=migration["checksum"],
                 source="migration", covered_through=0,
@@ -107,7 +107,7 @@ def main(argv=None) -> int:
     parser.add_argument("--target", choices=("staging",), help="Explicitly attest the selected target is staging.")
     args = parser.parse_args(argv)
     try:
-        from backend.app.database import engine
+        from app.database import engine
 
         with engine.connect() as connection:
             database_name = connection.exec_driver_sql("SELECT current_database()" if connection.dialect.name == "postgresql" else "SELECT 'sqlite-test-database'").scalar()
