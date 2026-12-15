@@ -267,7 +267,7 @@ def execute_migrations(engine: Engine, migrations: list[dict]) -> list[str]:
             try:
                 # Advisory lock for PostgreSQL
                 conn.exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('smartspend:migrations'))")
-                conn.execute(text(sql))
+                conn.exec_driver_sql(sql)
                 record_migration(conn, version, checksum)
                 applied.append(version)
                 log(f"  Migration {version} applied successfully")
