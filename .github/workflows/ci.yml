@@ -32,7 +32,7 @@ jobs:
           DATABASE_URL: sqlite:///./ci_test.db
           JWT_SECRET_KEY: ci-test-secret-key-at-least-32-characters-long
           REDIS_URL: ""
-        run: python -m unittest discover -s backend/tests -p "test_*.py" -v
+        run: PYTHONPATH=backend python -m unittest discover -s backend/tests -p "test_*.py" -v
       - name: Python dependency vulnerability audit
         run: pip-audit -r backend/requirements.txt
 
