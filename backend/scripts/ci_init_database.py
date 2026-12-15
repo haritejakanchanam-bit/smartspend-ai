@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import create_engine, inspect, text
-from sqlalchemy.engine import Engine, URL
+from sqlalchemy.engine import Engine
+from sqlalchemy.engine import make_url
 
 # ─── Constants ──────────────────────────────────────────────────────
 REQUIRED_CI_HOST = {"localhost", "127.0.0.1", "::1"}
@@ -403,13 +404,9 @@ def main() -> int:
 
     # Parse and verify URL points to localhost
     try:
-        url = URL.create(database_url) if not isinstance(database_url, URL) else database_url
-        # Handle both string and URL object
-        if isinstance(database_url, str):
-            url = URL(database_url)
-    except Exception:
-        # Try parsing manually
-        url = database_url
+        url = make_url(database_url)
+    except Exception as e:
+        die(f"Failed to parse DATABASE_URL: {e}")
 
     # Verify host is localhost
     host = (url.host or "").lower()

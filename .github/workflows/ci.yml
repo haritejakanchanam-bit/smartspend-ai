@@ -137,9 +137,10 @@ jobs:
           SMARTSPEND_MIGRATION_TARGET: staging
         run: |
           cd backend
+          # PostgreSQL-dependent monitoring tests
           python -m pytest tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres tests/test_monitoring.py::MonitoringTests::test_recovery_notification_dispatch_postgres -v
-          # Run Migration 011 security verification tests
-          python -m pytest tests/test_rls_integration.py -k "TestSecurityDefinerFunctions or TestRolePrivileges" -v
+          # Migration 011 security verification tests (RLS, Security Definer, Role privileges)
+          python -m pytest tests/test_rls_integration.py -v
 
   frontend-lint-build-and-audit:
     runs-on: ubuntu-latest
