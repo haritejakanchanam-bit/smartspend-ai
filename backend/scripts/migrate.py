@@ -105,6 +105,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Inspect migrations; writes are explicit and staging-only.")
     parser.add_argument("--execute", action="store_true", help="Apply pending migrations after confirmation (staging only).")
     parser.add_argument("--target", choices=("staging",), help="Explicitly attest the selected target is staging.")
+    parser.add_argument("--yes", action="store_true", help="Skip confirmation prompt (CI use only).")
     args = parser.parse_args(argv)
     try:
         from app.database import engine
@@ -125,10 +126,11 @@ def main(argv=None) -> int:
             raise RuntimeError("Pass --target staging; production targets are not accepted")
         if os.getenv("APP_ENV", "").strip().lower() != "staging":
             raise RuntimeError("Set APP_ENV=staging; production mode is not accepted by this migration runner")
-        confirmation = input(f"Type STAGING::{database_name} to apply the listed pending migrations: ").strip()
-        if confirmation != f"STAGING::{database_name}":
-            print("Confirmation did not match; no changes made.", file=sys.stderr)
-            return 2
+        if not args.yes:
+            confirmation = input(f"Type STAGING::{database_name} to apply the listed pending migrations: ").strip()
+            if confirmation != f"STAGING::{database_name}":
+                print("Confirmation did not match; no changes made.", file=sys.stderr)
+                return 2
         applied = apply_pending(engine)
         print(f"Applied {len(applied)} migration(s): {', '.join(applied) if applied else 'none'}")
         return 0

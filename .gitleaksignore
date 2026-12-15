@@ -8,6 +8,11 @@
 # Ignore secret scan reports (documentation of patterns, not actual secrets)
 SMARTSPEND_AI_SECRET_SCAN_REPORT.md
 SMARTSPEND_AI_PR1_CI_REMEDIATION_REPORT.md
-
-# Ignore CI remediation reports
 SMARTSPEND_AI_PR1_CURRENT_CI_FAILURE_ANALYSIS.md
+SMARTSPEND_AI_PR1_FINAL_CI_REMEDIATION_REPORT.md
+SMARTSPEND_AI_FINAL_RELEASE_READINESS_REPORT.md
+
+# Ignore CI test credentials (disposable, test-only values)
+# These are CI-only PostgreSQL test credentials, not production secrets
+**/.github/workflows/ci.yml:POSTGRES_PASSWORD
+**/.github/workflows/ci.yml:DATABASE_URL
