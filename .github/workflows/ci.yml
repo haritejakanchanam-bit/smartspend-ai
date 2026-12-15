@@ -23,7 +23,7 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt pip-audit
+          pip install -r backend/requirements.txt pip-audit pytest pytest-asyncio
       - name: Python compilation check
         run: python -m compileall -q backend/app backend/scripts backend/tests
       - name: Run backend unit and security tests
@@ -32,7 +32,7 @@ jobs:
           DATABASE_URL: sqlite:///./ci_test.db
           JWT_SECRET_KEY: ci-test-secret-key-at-least-32-characters-long
           REDIS_URL: ""
-        run: PYTHONPATH=backend python -m unittest discover -s backend/tests -p "test_*.py" -v
+        run: PYTHONPATH=backend python -m pytest backend/tests -v
       - name: Python dependency vulnerability audit
         run: pip-audit -r backend/requirements.txt
 
@@ -67,10 +67,10 @@ jobs:
       - name: Install backend dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt
+          pip install -r backend/requirements.txt pytest pytest-asyncio
       - name: Wait for PostgreSQL to be ready
         env:
-          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test?sslmode=disable
           APP_ENV: staging
           JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
           OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
@@ -89,7 +89,7 @@ jobs:
           python scripts/wait_for_postgres.py
       - name: Run database migrations
         env:
-          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test?sslmode=disable
           APP_ENV: staging
           JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
           OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
@@ -99,10 +99,10 @@ jobs:
           SMARTSPEND_MIGRATION_TARGET: staging
         run: |
           cd backend
-          python -m scripts.migrate --execute --target staging
+          python -m scripts.migrate --execute --target staging --yes
       - name: Run PostgreSQL integration tests
         env:
-          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test?sslmode=disable
           APP_ENV: staging
           JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
           OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
