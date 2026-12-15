@@ -271,7 +271,9 @@ def execute_migrations(engine: Engine, migrations: list[dict]) -> list[str]:
                 # Use raw connection cursor for DO blocks with FOREACH (exec_driver_sql fails on these)
                 # Check if SQL contains FOREACH in a DO block
                 if "FOREACH" in sql and "DO $$" in sql:
-                    raw_conn = conn.connection
+                    # In SQLAlchemy 2.0+ with psycopg 3, conn.connection is a DBAPIConnection wrapper
+                    # The actual psycopg connection is at dbapi_connection
+                    raw_conn = conn.connection.dbapi_connection
                     cursor = raw_conn.cursor()
                     cursor.execute(sql)
                     raw_conn.commit()
