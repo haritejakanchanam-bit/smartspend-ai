@@ -1,0 +1,20 @@
+[allowlist]
+description = "Test files and CI configuration with dummy credentials"
+paths = [
+    "backend/tests/test_monitoring.py",
+    "backend/tests/conftest.py",
+    "backend/scripts/run_pg_integration_tests.py",
+    "backend/tests/test_account_recovery.py",
+    ".github/workflows/ci.yml",
+    "SMARTSPEND_AI_SECRET_SCAN_REPORT.md",
+    "SMARTSPEND_AI_PR1_CI_REMEDIATION_REPORT.md",
+    "SMARTSPEND_AI_PR1_CURRENT_CI_FAILURE_ANALYSIS.md",
+    "SMARTSPEND_AI_PR1_FINAL_CI_REMEDIATION_REPORT.md",
+    "SMARTSPEND_AI_FINAL_RELEASE_READINESS_REPORT.md",
+    "SMARTSPEND_AI_CI_RUN_4_ROOT_CAUSE_REPORT.md",
+    "SMARTSPEND_AI_CI_RUN_4_REMEDIATION_REPORT.md",
+    "SMARTSPEND_AI_LOCK14_REMEDIATION_REPORT.md",
+    "SMARTSPEND_AI_LOCK15_FILE_UPLOAD_REMEDIATION_REPORT.md",
+    "SMARTSPEND_AI_ENVIRONMENT_CONFIGURATION.md",
+    "backend/STAGE_C_COMPLETION_REPORT.md",
+]

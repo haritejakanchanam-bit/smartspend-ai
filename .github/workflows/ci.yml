@@ -87,7 +87,26 @@ jobs:
         run: |
           cd backend
           python scripts/wait_for_postgres.py
-      - name: Run database migrations
+      - name: Initialize CI database (legacy schema + migration chain 001-011)
+        env:
+          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test?sslmode=disable
+          APP_ENV: staging
+          JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
+          OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          MFA_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
+          BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          ALERT_EMAIL: alerts@test.example.com
+          PRIVACY_CONTACT_EMAIL: privacy@test.example.com
+          EMAIL_PROVIDER: smtp
+          EMAIL_API_KEY: test-key
+          EMAIL_SENDER: test@example.com
+          REDIS_URL:
+          SMARTSPEND_MIGRATION_TARGET: staging
+        run: |
+          cd backend
+          python -m scripts.ci_init_database
+      - name: Run database migrations (verify ledger)
         env:
           DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test?sslmode=disable
           APP_ENV: staging
