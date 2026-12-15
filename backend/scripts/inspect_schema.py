@@ -115,7 +115,7 @@ def inspect_schema(connection):
         }
 
     if "schema_migrations" in tables:
-        from backend.app.models.schema_migration import SchemaMigration
+        from app.models.schema_migration import SchemaMigration
 
         result["ledger"] = [
             dict(row)
@@ -124,8 +124,8 @@ def inspect_schema(connection):
             ).mappings().all()
         ]
 
-    from backend.app.database import Base
-    from backend.app.models import (
+    from app.database import Base
+    from app.models import (
         finance,
         privacy,
         tax,
@@ -370,7 +370,7 @@ def adopt_baseline(
                 "Model table/column drift exists; inspect and reconcile before adoption"
             )
 
-        from backend.app.models.schema_migration import SchemaMigration
+        from app.models.schema_migration import SchemaMigration
 
         SchemaMigration.__table__.create(connection, checkfirst=False)
 
@@ -400,7 +400,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        from backend.app.database import engine
+        from app.database import engine
         import json
 
         with engine.connect() as connection:

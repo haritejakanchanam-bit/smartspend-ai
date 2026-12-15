@@ -15,8 +15,8 @@ def main(argv=None):
         print("Role changes are allowed only with APP_ENV=staging.", file=sys.stderr)
         return 2
     try:
-        from backend.app.database import engine
-        from backend.app.models.user import User
+        from app.database import engine
+        from app.models.user import User
         from sqlalchemy.orm import Session
 
         with engine.connect() as connection:

@@ -61,20 +61,27 @@ if database_url.get_backend_name() == "postgresql" and database_url.get_driver_n
 
 # Connection pool settings optimized for Supabase free tier (transaction pooler on port 6543)
 # Supabase free tier has a 60-connection limit; keep pool small to avoid exhaustion
-pool_size = int(os.getenv("DB_POOL_SIZE", "2"))
-max_overflow = int(os.getenv("DB_MAX_OVERFLOW", "3"))
-pool_timeout = int(os.getenv("DB_POOL_TIMEOUT", "10"))
-pool_recycle = int(os.getenv("DB_POOL_RECYCLE", "1800"))  # 30 minutes, below Supabase idle timeout
-
-engine = create_engine(
-    database_url,
-    pool_pre_ping=True,
-    pool_size=pool_size,
-    max_overflow=max_overflow,
-    pool_timeout=pool_timeout,
-    pool_recycle=pool_recycle,
-    connect_args=connect_args,
-)
+# Only apply pool settings for PostgreSQL; SQLite uses default pool
+if database_url.get_backend_name() == "postgresql" and database_url.get_driver_name() == "psycopg2":
+    pool_size = int(os.getenv("DB_POOL_SIZE", "2"))
+    max_overflow = int(os.getenv("DB_MAX_OVERFLOW", "3"))
+    pool_timeout = int(os.getenv("DB_POOL_TIMEOUT", "10"))
+    pool_recycle = int(os.getenv("DB_POOL_RECYCLE", "1800"))  # 30 minutes, below Supabase idle timeout
+    engine = create_engine(
+        database_url,
+        pool_pre_ping=True,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_timeout=pool_timeout,
+        pool_recycle=pool_recycle,
+        connect_args=connect_args,
+    )
+else:
+    engine = create_engine(
+        database_url,
+        pool_pre_ping=True,
+        connect_args=connect_args,
+    )
 
 
 # ============================================================

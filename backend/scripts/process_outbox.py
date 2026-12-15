@@ -18,8 +18,8 @@ def main(argv=None):
         print(f"APP_ENV ({app_env}) does not match --target ({args.target}).", file=sys.stderr)
         return 2
     try:
-        from backend.app.database import SessionLocal
-        from backend.app.notifications import process_outbox_batch
+        from app.database import SessionLocal
+        from app.notifications import process_outbox_batch
         result = process_outbox_batch(SessionLocal, limit=args.limit)
         print("Outbox batch complete: " + ", ".join(f"{key}={value}" for key, value in result.items()))
         return 0

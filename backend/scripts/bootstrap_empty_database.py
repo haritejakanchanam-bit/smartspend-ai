@@ -20,9 +20,9 @@ def initialize_empty_database(engine: Engine, *, confirmed_empty_database: bool)
     if not confirmed_empty_database:
         raise ValueError("Explicit confirmation is required before bootstrapping a database")
 
-    from backend.app.database import Base
-    from backend.app.models import finance, privacy, tax, transaction, user, schema_migration  # noqa: F401
-    from backend.app.models.schema_migration import SchemaMigration
+    from app.database import Base
+    from app.models import finance, privacy, tax, transaction, user, schema_migration  # noqa: F401
+    from app.models.schema_migration import SchemaMigration
 
     with engine.begin() as connection:
         existing_tables = inspect(connection).get_table_names()
@@ -78,7 +78,7 @@ def main(argv=None) -> int:
     os.environ["DATABASE_URL"] = database_url
     os.environ["APP_ENV"] = "production"
     try:
-        from backend.app.database import build_database_url, engine
+        from app.database import build_database_url, engine
 
         parsed_url = build_database_url(database_url, "production")
         if parsed_url.get_backend_name() != "postgresql":
