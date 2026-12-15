@@ -47,7 +47,9 @@ def build_database_url(raw_url: str, app_env: str = "development"):
         raise RuntimeError("Staging and production DATABASE_URL must use PostgreSQL")
     if app_env.strip().lower() in {"production", "staging"} and url.get_backend_name() == "postgresql":
         sslmode = url.query.get("sslmode")
-        if sslmode == "disable":
+        host = (url.host or "").lower()
+        # Allow sslmode=disable only for local test databases (CI, local dev)
+        if sslmode == "disable" and host not in {"localhost", "127.0.0.1", "::1"}:
             raise RuntimeError("Production PostgreSQL connections must use TLS")
         if sslmode is None:
             url = url.set(query={**dict(url.query), "sslmode": "require"})
