@@ -28,18 +28,17 @@ from sqlalchemy.pool import StaticPool
 # CRITICAL: Set environment variables BEFORE importing backend.app modules.
 # The database engine and application are initialized at import time, so
 # DATABASE_URL must be set before importing database.py or main.py.
-os.environ["APP_ENV"] = "test"
-# Only set DATABASE_URL if not already set (allows CI to override with PostgreSQL)
-if "DATABASE_URL" not in os.environ:
-    os.environ["DATABASE_URL"] = "sqlite:///./test_monitoring.db"
-os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-chars-long"
+# Use setdefault to allow CI environment variables to take precedence.
+os.environ.setdefault("APP_ENV", "test")
+os.environ.setdefault("DATABASE_URL", "sqlite:///./test_monitoring.db")
+os.environ.setdefault("JWT_SECRET_KEY", "test-jwt-secret-key-at-least-32-chars-long")
 # Explicitly set REDIS_URL to empty string to prevent load_dotenv from loading the .env value
 # This ensures in-memory rate limiter is used in tests
-os.environ["REDIS_URL"] = ""
-os.environ["OUTBOX_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
-os.environ["MFA_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
-os.environ["FRONTEND_PUBLIC_URL"] = "https://app-staging.smartspend.ai"
-os.environ["BACKUP_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+os.environ.setdefault("REDIS_URL", "")
+os.environ.setdefault("OUTBOX_ENCRYPTION_KEY", "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=")
+os.environ.setdefault("MFA_ENCRYPTION_KEY", "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=")
+os.environ.setdefault("FRONTEND_PUBLIC_URL", "https://app-staging.smartspend.ai")
+os.environ.setdefault("BACKUP_ENCRYPTION_KEY", "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=")
 
 from app.database import Base, get_db
 from app.main import app
@@ -79,6 +78,16 @@ class MonitoringTests(unittest.TestCase):
             "EMAIL_API_KEY": os.environ.get("EMAIL_API_KEY"),
             "EMAIL_SENDER": os.environ.get("EMAIL_SENDER"),
         }
+
+        # Explicitly set required environment variables for tests
+        # (not setdefault - must ensure they're set even if previously cleared by another test's tearDown)
+        os.environ["APP_ENV"] = "test"
+        os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-chars-long"
+        os.environ["REDIS_URL"] = ""
+        os.environ["OUTBOX_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+        os.environ["MFA_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+        os.environ["FRONTEND_PUBLIC_URL"] = "https://app-staging.smartspend.ai"
+        os.environ["BACKUP_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
 
         # Set alert email for tests
         os.environ["ALERT_EMAIL"] = "alerts@test.example.com"
