@@ -465,6 +465,14 @@ def main() -> int:
         applied = execute_migrations(engine, migrations)
         log(f"Applied {len(applied)} migrations: {', '.join(applied) if applied else 'none'}")
 
+        # Configure a disposable CI-only password for the RLS integration role.
+        # This script refuses non-CI and non-local databases; never used in staging/production.
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "ALTER ROLE smartspend_rls_test WITH PASSWORD 'temporary_test_password'"
+            )
+        log("Disposable CI RLS test role credential configured")
+
         # Record bootstrap baseline covering through migration 011
         record_bootstrap_baseline(engine, migrations)
 
