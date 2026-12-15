@@ -18,14 +18,14 @@ class TestLocalMigrationURL(unittest.TestCase):
             username="smartspend_test",
             password="p@ssword",
             host="127.0.0.1",
-            port=5433,
+            port=5432,
             database="smartspend_test",
         )
         # The URL should render with password properly encoded
         # Use render_as_string with hide_password=False to see actual password encoding
         rendered = url.render_as_string(hide_password=False)
         self.assertIn("p%40ssword", rendered)  # @ should be URL-encoded as %40
-        self.assertIn("@127.0.0.1:5433", rendered)  # Host should be intact
+        self.assertIn("@127.0.0.1:5432", rendered)  # Host should be intact
 
     def test_password_with_colon(self):
         """Password containing : should not break port parsing."""
@@ -34,13 +34,13 @@ class TestLocalMigrationURL(unittest.TestCase):
             username="smartspend_test",
             password="pass:word",
             host="127.0.0.1",
-            port=5433,
+            port=5432,
             database="smartspend_test",
         )
         # Use render_as_string with hide_password=False to see actual password encoding
         rendered = url.render_as_string(hide_password=False)
         self.assertIn("pass%3Aword", rendered)  # : should be URL-encoded as %3A
-        self.assertIn("@127.0.0.1:5433", rendered)
+        self.assertIn("@127.0.0.1:5432", rendered)
 
     def test_password_with_slash(self):
         """Password containing / should not break database parsing."""
@@ -49,7 +49,7 @@ class TestLocalMigrationURL(unittest.TestCase):
             username="smartspend_test",
             password="pass/word",
             host="127.0.0.1",
-            port=5433,
+            port=5432,
             database="smartspend_test",
         )
         # Use render_as_string with hide_password=False to see actual password encoding
@@ -64,13 +64,13 @@ class TestLocalMigrationURL(unittest.TestCase):
             username="smartspend_test",
             password="pass%word",
             host="127.0.0.1",
-            port=5433,
+            port=5432,
             database="smartspend_test",
         )
         # Use render_as_string with hide_password=False to see actual password encoding
         rendered = url.render_as_string(hide_password=False)
         self.assertIn("pass%25word", rendered)  # % should be URL-encoded as %25
-        self.assertIn("@127.0.0.1:5433", rendered)
+        self.assertIn("@127.0.0.1:5432", rendered)
 
     def test_password_with_multiple_special_chars(self):
         """Password with multiple reserved characters."""
@@ -79,14 +79,14 @@ class TestLocalMigrationURL(unittest.TestCase):
             username="smartspend_test",
             password="p@ss:w%rd/test",
             host="127.0.0.1",
-            port=5433,
+            port=5432,
             database="smartspend_test",
         )
         # Use render_as_string with hide_password=False to see actual password encoding
         rendered = url.render_as_string(hide_password=False)
         # All special chars should be encoded
         self.assertIn("p%40ss%3Aw%25rd%2Ftest", rendered)
-        self.assertIn("@127.0.0.1:5433", rendered)
+        self.assertIn("@127.0.0.1:5432", rendered)
         self.assertIn("/smartspend_test", rendered)
 
     def test_rendered_url_masks_password(self):
@@ -96,7 +96,7 @@ class TestLocalMigrationURL(unittest.TestCase):
             username="smartspend_test",
             password="secret123",
             host="127.0.0.1",
-            port=5433,
+            port=5432,
             database="smartspend_test",
         )
         # str(URL) masks password by default in SQLAlchemy 2.0
@@ -111,14 +111,14 @@ class TestLocalMigrationURL(unittest.TestCase):
             username="smartspend_test",
             password="p@ss:word",
             host="127.0.0.1",
-            port=5433,
+            port=5432,
             database="smartspend_test",
         )
         self.assertEqual(url.drivername, "postgresql+psycopg2")
         self.assertEqual(url.username, "smartspend_test")
         self.assertEqual(url.password, "p@ss:word")  # Original password preserved in object
         self.assertEqual(url.host, "127.0.0.1")
-        self.assertEqual(url.port, 5433)
+        self.assertEqual(url.port, 5432)
         self.assertEqual(url.database, "smartspend_test")
 
 

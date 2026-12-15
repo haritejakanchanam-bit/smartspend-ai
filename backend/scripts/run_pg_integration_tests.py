@@ -8,7 +8,7 @@ Usage:
     python scripts/run_pg_integration_tests.py
 
 Prerequisites:
-- Docker running with postgres-smartspend container on localhost:5433
+- Docker running with postgres-smartspend container on localhost:5432
 - Database: smartspend_test
 - User: smartspend_test
 - Password: temporary_test_password
@@ -30,7 +30,7 @@ import time
 def main() -> int:
     # Local PostgreSQL 14 connection details (from Docker container)
     pg_host = os.getenv("PG_HOST", "127.0.0.1")
-    pg_port = os.getenv("PG_PORT", "5433")
+    pg_port = os.getenv("PG_PORT", "5432")
     pg_db = os.getenv("PG_DATABASE", "smartspend_test")
     pg_user = os.getenv("PG_USER", "smartspend_test")
     pg_password = os.getenv("PG_PASSWORD", "temporary_test_password")
@@ -77,7 +77,7 @@ def main() -> int:
         conn.close()
     except Exception as e:
         print(f"✗ Failed to connect to PostgreSQL: {e}")
-        print("Make sure the Docker container 'postgres-smartspend' is running on port 5433")
+        print("Make sure the Docker container 'postgres-smartspend' is running on port 5432")
         return 1
 
     # Step 2: Run migrations

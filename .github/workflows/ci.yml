@@ -3,7 +3,7 @@ name: SmartSpend AI CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -154,7 +154,6 @@ jobs:
           EMAIL_SENDER: test@example.com
           REDIS_URL: ""
           SMARTSPEND_MIGRATION_TARGET: staging
-        working-directory: backend
         run: |
           python -m pytest \
             tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres \
