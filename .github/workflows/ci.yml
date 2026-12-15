@@ -139,6 +139,8 @@ jobs:
         working-directory: backend
         env:
           DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test?sslmode=disable
+          ADMIN_DATABASE_URL: postgresql://smartspend_test:temporary_test_password@127.0.0.1:5432/smartspend_test
+          RLS_TEST_DATABASE_URL: postgresql://smartspend_rls_test:temporary_test_password@127.0.0.1:5432/smartspend_test
           APP_ENV: staging
           JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
           OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
@@ -152,6 +154,7 @@ jobs:
           EMAIL_SENDER: test@example.com
           REDIS_URL: ""
           SMARTSPEND_MIGRATION_TARGET: staging
+        working-directory: backend
         run: |
           python -m pytest \
             tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres \
