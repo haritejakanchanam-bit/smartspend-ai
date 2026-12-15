@@ -37,11 +37,20 @@ jobs:
           pip install -r backend/requirements.txt
 
       - name: Verify required secrets
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          OUTBOX_ENCRYPTION_KEY: ${{ secrets.OUTBOX_ENCRYPTION_KEY }}
+          EMAIL_PROVIDER: ${{ secrets.EMAIL_PROVIDER }}
+          EMAIL_API_KEY: ${{ secrets.EMAIL_API_KEY }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          FRONTEND_ORIGINS: ${{ secrets.FRONTEND_ORIGINS }}
         run: |
           missing=0
-          for secret in DATABASE_URL JWT_SECRET_KEY REDIS_URL OUTBOX_ENCRYPTION_KEY EMAIL_PROVIDER EMAIL_API_KEY EMAIL_SENDER FRONTEND_ORIGINS; do
-            if [ -z "${{ secrets.$secret }}" ]; then
-              echo "::error::Required secret $secret is not set"
+          for var in DATABASE_URL JWT_SECRET_KEY REDIS_URL OUTBOX_ENCRYPTION_KEY EMAIL_PROVIDER EMAIL_API_KEY EMAIL_SENDER FRONTEND_ORIGINS; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Required secret $var is not set"
               missing=1
             fi
           done

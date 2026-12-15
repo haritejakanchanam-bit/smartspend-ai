@@ -182,7 +182,7 @@ class TestIsProductionDatabase:
 
     def test_non_standard_port_not_production(self):
         """Non-standard port should not trigger production detection alone."""
-        conn_params = {"host": "localhost", "dbname": "test", "port": 5433}
+        conn_params = {"host": "localhost", "dbname": "test", "port": 5432}
         assert is_production_database(conn_params) is False
 
 

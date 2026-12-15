@@ -3,13 +3,13 @@
 Local-only PostgreSQL 14 Migration Test Harness for SmartSpend AI.
 
 This script executes migrations 001-010 against a strictly verified local
-PostgreSQL 14.25 database (127.0.0.1:5433, smartspend_test, smartspend_test).
+PostgreSQL 14.25 database (127.0.0.1:5432, smartspend_test, smartspend_test).
 
 It reconstructs the legacy schema prerequisites from the actual migration SQL,
 executes real migration files, verifies checksums, maintains the ledger,
 and tests RLS enforcement with separate roles.
 
-SAFETY: Only connects to local PostgreSQL 14 on port 5433.
+SAFETY: Only connects to local PostgreSQL 14 on port 5432.
 Refuses all other targets including Supabase, production, PostgreSQL 18.
 """
 
@@ -31,7 +31,7 @@ from sqlalchemy.pool import NullPool
 
 # ─── Constants ──────────────────────────────────────────────────────
 REQUIRED_HOST = {"127.0.0.1", "localhost"}
-REQUIRED_PORT = 5433
+REQUIRED_PORT = 5432
 REQUIRED_DATABASE = "smartspend_test"
 REQUIRED_USER = "smartspend_test"
 REQUIRED_PG_MAJOR = 14

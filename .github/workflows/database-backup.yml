@@ -38,7 +38,7 @@ jobs:
       # UTC timezone for all timestamps
       TZ: UTC
       # Backup ID: use GitHub-run-generated ID if not overridden via dispatch
-      BACKUP_ID: ${{ github.event.inputs.backup_id || 'smartspend_db_' + format('{0}{1}{2}_{3}{4}{5}', github.run_id, github.run_attempt, github.run_number, github.workflow, github.head_ref or '', github.server_analytics or '') }}
+      BACKUP_ID: ${{ github.event.inputs.backup_id != '' && github.event.inputs.backup_id || format('smartspend_db_{0}{1}{2}_{3}', github.run_id, github.run_attempt, github.run_number, github.workflow) }}
 
     steps:
       # -------------------------------------------------------
