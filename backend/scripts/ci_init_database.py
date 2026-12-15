@@ -267,7 +267,17 @@ def execute_migrations(engine: Engine, migrations: list[dict]) -> list[str]:
             try:
                 # Advisory lock for PostgreSQL
                 conn.exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('smartspend:migrations'))")
-                conn.execute(text(sql))
+
+                # Use raw connection cursor for DO blocks with FOREACH (exec_driver_sql fails on these)
+                # Check if SQL contains FOREACH in a DO block
+                if "FOREACH" in sql and "DO $$" in sql:
+                    raw_conn = conn.connection
+                    cursor = raw_conn.cursor()
+                    cursor.execute(sql)
+                    raw_conn.commit()
+                else:
+                    conn.exec_driver_sql(sql)
+
                 record_migration(conn, version, checksum)
                 applied.append(version)
                 log(f"  Migration {version} applied successfully")
@@ -363,7 +373,7 @@ def verify_schema(engine: Engine) -> dict[str, Any]:
                 results["issues"].append(f"Missing required table: {t}")
 
         # Verify roles exist (migration 011)
-        roles = conn.exec_driver_sql("SELECT rolname FROM pg_roles WHERE rolname IN ('smartspend_app', 'smartspend_rls_test', 'smartspend_worker', 'smartspend_auth')").scalars().all()
+        roles = conn.execute(text("SELECT rolname FROM pg_roles WHERE rolname IN ('smartspend_app', 'smartspend_rls_test', 'smartspend_worker', 'smartspend_auth')")).scalars().all()
         expected_roles = {"smartspend_app", "smartspend_rls_test", "smartspend_worker", "smartspend_auth"}
         missing_roles = expected_roles - set(roles)
         if missing_roles:
@@ -372,13 +382,13 @@ def verify_schema(engine: Engine) -> dict[str, Any]:
             log(f"  Roles verified: {', '.join(sorted(roles))}")
 
         # Verify SECURITY DEFINER functions exist
-        funcs = conn.exec_driver_sql("""
+        funcs = conn.execute(text("""
             SELECT proname FROM pg_proc
             WHERE pronamespace = 'public'::regnamespace
             AND prokind = 'f'
             AND prosecdef = true
             AND proname LIKE 'auth_%'
-        """).scalars().all()
+        """)).scalars().all()
         expected_funcs = {
             "auth_find_user_by_email", "auth_find_user_by_id", "auth_register_user",
             "auth_issue_token", "auth_verify_and_consume_token", "auth_update_user_password",
