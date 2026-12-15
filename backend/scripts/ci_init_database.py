@@ -372,13 +372,13 @@ def verify_schema(engine: Engine) -> dict[str, Any]:
             log(f"  Roles verified: {', '.join(sorted(roles))}")
 
         # Verify SECURITY DEFINER functions exist
-        funcs = conn.exec_driver_sql("""
+        funcs = conn.execute(text("""
             SELECT proname FROM pg_proc
             WHERE pronamespace = 'public'::regnamespace
             AND prokind = 'f'
             AND prosecdef = true
             AND proname LIKE 'auth_%'
-        """).scalars().all()
+        """)).scalars().all()
         expected_funcs = {
             "auth_find_user_by_email", "auth_find_user_by_id", "auth_register_user",
             "auth_issue_token", "auth_verify_and_consume_token", "auth_update_user_password",
@@ -454,6 +454,14 @@ def main() -> int:
         # Execute migrations
         applied = execute_migrations(engine, migrations)
         log(f"Applied {len(applied)} migrations: {', '.join(applied) if applied else 'none'}")
+
+        # Configure a disposable CI-only password for the RLS integration role.
+        # This script refuses non-CI and non-local databases; never used in staging/production.
+        with engine.begin() as conn:
+            conn.exec_driver_sql(
+                "ALTER ROLE smartspend_rls_test WITH PASSWORD 'temporary_test_password'"
+            )
+        log("Disposable CI RLS test role credential configured")
 
         # Record bootstrap baseline covering through migration 011
         record_bootstrap_baseline(engine, migrations)
