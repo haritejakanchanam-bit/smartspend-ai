@@ -1,0 +1,13 @@
+# Gitleaks ignore file for SmartSpend AI
+# Ignores false positives from test fixtures and documentation
+
+# Ignore .env.example files (templates with placeholder values)
+**/.env.example
+**/.env.example.*
+
+# Ignore secret scan reports (documentation of patterns, not actual secrets)
+SMARTSPEND_AI_SECRET_SCAN_REPORT.md
+SMARTSPEND_AI_PR1_CI_REMEDIATION_REPORT.md
+
+# Ignore CI remediation reports
+SMARTSPEND_AI_PR1_CURRENT_CI_FAILURE_ANALYSIS.md
