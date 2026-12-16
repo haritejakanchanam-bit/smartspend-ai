@@ -53,7 +53,6 @@ services:
 
       # Email configuration (staging - Resend)
       - key: EMAIL_PROVIDER
-        sync: false
         value: "resend"
         # Resend API provider; set EMAIL_API_KEY and EMAIL_SENDER below
 
@@ -63,7 +62,6 @@ services:
         # (starts with "re_"; do not commit to source control)
 
       - key: EMAIL_SENDER
-        sync: false
         value: "onboarding@resend.dev"
         # Resend verified sender; onboarding@resend.dev is Resend's testing sender
 
