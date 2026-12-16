@@ -22,6 +22,8 @@ from app.models import finance, privacy, schema_migration, tax, transaction, use
 from scripts.bootstrap_empty_database import initialize_empty_database
 from scripts.migrate import discover_migrations, plan, strip_transaction_wrappers
 
+MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
+
 
 class MigrationRunnerTests(unittest.TestCase):
     def test_discovery_orders_up_migrations_and_ignores_down_files(self):
@@ -57,6 +59,16 @@ class MigrationRunnerTests(unittest.TestCase):
                                      f"Migration {item['version']} should be pending until SQL executes")
         finally:
             engine.dispose()
+
+    def test_migration_012_delete_privileges_is_tracked_and_discoverable(self):
+        # Regression guard: commit b623ca8 shipped ci_init_database.py requiring
+        # migration 012 but left 012_delete_privileges.sql untracked on disk.
+        # CI checkouts lacked the file, so the run died immediately. This pins
+        # 012 as tracked and discoverable alongside 001-011.
+        path = MIGRATIONS_DIR / "012_delete_privileges.sql"
+        self.assertTrue(path.exists(), "Migrations 012_delete_privileges.sql must be committed")
+        versions = [item["version"] for item in discover_migrations(MIGRATIONS_DIR)]
+        self.assertIn("012", versions)
 
     def test_untracked_existing_schema_is_blocked_without_mutation(self):
         engine = create_engine("sqlite://")
