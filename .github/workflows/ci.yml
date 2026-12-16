@@ -40,9 +40,7 @@ jobs:
           REDIS_URL: ""
         run: |
           python -m pytest tests -v \
-            --ignore=tests/test_rls_integration.py \
-            --deselect=tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres \
-            --deselect=tests/test_monitoring.py::MonitoringTests::test_recovery_notification_dispatch_postgres
+            --ignore=tests/test_rls_integration.py
 
       - name: Python dependency vulnerability audit
         run: pip-audit -r backend/requirements.txt

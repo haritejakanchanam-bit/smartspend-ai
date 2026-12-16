@@ -10,7 +10,7 @@ from sqlalchemy.pool import StaticPool
 # Test database URL for smartspend_rls_test role
 RLS_TEST_DATABASE_URL = os.getenv(
     "RLS_TEST_DATABASE_URL",
-    "postgresql://smartspend_rls_test:password@127.0.0.1:5432/smartspend_test"
+    "postgresql://smartspend_rls_test:temporary_test_password@127.0.0.1:5432/smartspend_test"
 )
 
 ADMIN_DATABASE_URL = os.getenv(

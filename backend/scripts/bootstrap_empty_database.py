@@ -49,7 +49,7 @@ def initialize_empty_database(engine: Engine, *, confirmed_empty_database: bool)
             version="bootstrap-current",
             checksum=hashlib.sha256(schema_signature.encode()).hexdigest(),
             source="bootstrap",
-            covered_through=11,
+            covered_through=12,
         ))
 
     return len(expected_tables)
