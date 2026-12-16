@@ -254,47 +254,6 @@ def insert_synthetic_test_data(engine: Engine) -> None:
             )
     log("Synthetic test data inserted: 2 users, 12 expenses, 2 savings goals")
 
-    # Execute migration 012 DELETE privilege grants that the migration runner
-    # (migrate.py) would apply in staging mode. The CI script sets APP_ENV=test,
-    # so migrate.py cannot run; we execute its SQL directly here.
-    migration_012_path = Path(__file__).resolve().parents[1] / "migrations" / "012_delete_privileges.sql"
-    if not migration_012_path.exists():
-        die(
-            "Migration 012 file missing: expected at "
-            f"migrations/012_delete_privileges.sql. "
-            "This indicates an incomplete migration checkout."
-        )
-    # Compute checksum from raw file bytes (same method as discover_migrations)
-    m012_checksum = hashlib.sha256(migration_012_path.read_bytes()).hexdigest()
-    m012_sql = migration_012_path.read_text()
-    # Strip transaction wrappers since we're executing outside migrate.py
-    m012_sql_stripped = "\n".join(
-        line for line in m012_sql.splitlines()
-        if line.strip().upper() not in {"BEGIN;", "COMMIT;"}
-    )
-    with engine.begin() as conn:
-        # Check if migration 012 is already recorded in the ledger
-        existing = conn.execute(
-            text("SELECT version, checksum, source, covered_through FROM schema_migrations WHERE version = '012'")
-        ).mappings().first()
-        if existing:
-            if existing["checksum"] != m012_checksum:
-                die(
-                    f"Migration 012 checksum mismatch: ledger={existing['checksum'][:16]}... "
-                    f"file={m012_checksum[:16]}... "
-                    "Aborting: migration files have diverged."
-                )
-            # Same checksum already recorded; no need to re-execute SQL
-            log("Migration 012 already recorded in ledger with matching checksum; skipping re-execution")
-        else:
-            # No entry exists; execute migration SQL and record in ledger
-            try:
-                conn.exec_driver_sql(m012_sql_stripped)
-                record_migration(conn, "012", m012_checksum, covered_through=0)
-            except Exception as e:
-                die(f"Migration 012 execution failed: {e}")
-    log("Migration 012 DELETE privileges executed and recorded for smartspend_rls_test role")
-
 
 def execute_migrations(engine: Engine, migrations: list[dict]) -> list[str]:
     """Execute pending migrations sequentially."""
