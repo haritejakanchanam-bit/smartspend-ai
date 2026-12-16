@@ -163,3 +163,11 @@ export async function downloadDataExport(format = "json") {
 
   return response.blob();
 }
+
+export async function fetchAIInsights(data) {
+  const response = await apiRequest("/ai/insights", {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+  return response;
+}

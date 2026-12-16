@@ -31,8 +31,8 @@ services:
 
       # Frontend origins (staging-specific, must use HTTPS)
       - key: FRONTEND_ORIGINS
-        sync: false
-        # Format: "https://app-staging.smartspend.ai" (exact origin, no wildcard)
+        value: "https://smartspend-ai-staging.netlify.app"
+        # Format: "https://smartspend-ai-staging.netlify.app" (exact origin, no wildcard)
 
       # Independent staging JWT secret
       - key: JWT_SECRET_KEY

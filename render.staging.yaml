@@ -33,7 +33,7 @@ services:
           property: connectionString
 
       - key: FRONTEND_ORIGINS
-        sync: false
+        value: "https://smartspend-ai-staging.netlify.app"
 
       - key: JWT_SECRET_KEY
         generateValue: true

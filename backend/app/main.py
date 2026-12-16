@@ -25,6 +25,7 @@ from .monitoring import get_comprehensive_health
 from .secrets_validation import validate_production_secrets
 from .tax_api import router as tax_router
 from .privacy_api import router as privacy_router
+from .ai_api import router as ai_router
 from .rate_limiting import rate_limiter, request_ip
 
 
@@ -42,13 +43,10 @@ def parse_frontend_origins(raw_origins: str, app_env: str) -> list[str]:
     raw_origins = raw_origins.strip()
 
     if not raw_origins:
-        if app_env in SECURE_ENVIRONMENTS - {"test"}:
-            raise RuntimeError(
-                "Set FRONTEND_ORIGINS to exact HTTPS frontend origins "
-                "in staging/production"
-            )
-
-        return ["http://localhost:5173", "http://127.0.0.1:5173"]
+        raise RuntimeError(
+            "FRONTEND_ORIGINS must be explicitly configured. "
+            "Empty or missing configuration is not allowed."
+        )
 
     origins = []
 
@@ -174,6 +172,7 @@ app.include_router(category_router)
 app.include_router(finance_router)
 app.include_router(tax_router)
 app.include_router(privacy_router)
+app.include_router(ai_router)
 
 
 # ============================================================
@@ -288,6 +287,7 @@ async def add_security_headers(request, call_next):
             "/budgets",
             "/savings-goal",
             "/api/tax",
+            "/ai",
         )
     ):
         response.headers.setdefault("Cache-Control", "no-store")
@@ -384,6 +384,7 @@ def api_status():
             "budgets": "/budgets",
             "savings_goal": "/savings-goal",
             "tax": "/tax",
+            "ai": "/ai",
         },
     }
 
