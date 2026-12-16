@@ -51,29 +51,21 @@ services:
         sync: false
         # e.g., https://app-staging.smartspend.ai
 
-      # Email configuration (staging)
+      # Email configuration (staging - Resend)
       - key: EMAIL_PROVIDER
         sync: false
-        # e.g., "resend" or "smtp"
+        value: "resend"
+        # Resend API provider; set EMAIL_API_KEY and EMAIL_SENDER below
+
+      - key: EMAIL_API_KEY
+        sync: false
+        # Set manually in Render dashboard: your Resend API key
+        # (starts with "re_"; do not commit to source control)
 
       - key: EMAIL_SENDER
         sync: false
-        # e.g., "SmartSpend AI <no-reply@smartspend.ai>"
-
-      - key: SMTP_HOST
-        sync: false
-        # e.g., "smtp.resend.com"
-
-      - key: SMTP_PORT
-        value: "587"
-
-      - key: SMTP_USERNAME
-        sync: false
-        # e.g., "no-reply@smartspend.ai"
-
-      - key: SMTP_PASSWORD
-        sync: false
-        # App-specific password from email provider
+        value: "onboarding@resend.dev"
+        # Resend verified sender; onboarding@resend.dev is Resend's testing sender
 
       # Independent staging encryption secrets
       - key: OUTBOX_ENCRYPTION_KEY
