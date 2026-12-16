@@ -239,6 +239,19 @@ def insert_synthetic_test_data(engine: Engine) -> None:
     log("Inserting synthetic test data...")
     with engine.begin() as conn:
         conn.exec_driver_sql(SYNTHETIC_TEST_DATA_SQL)
+    # Dynamically synchronize the users ID sequence after synthetic data insertion.
+    # Uses pg_get_serial_sequence() to discover the sequence name, and sets it
+    # to MAX(users.id) (or 0 if the table is empty) so that subsequent SERIAL
+    # inserts do not collide with existing explicit IDs.
+    with engine.begin() as conn:
+        seq_result = conn.exec_driver_sql(
+            "SELECT pg_get_serial_sequence('users', 'id')"
+        ).scalar()
+        if seq_result:
+            max_id = conn.exec_driver_sql("SELECT COALESCE(MAX(id), 0) FROM users").scalar()
+            conn.exec_driver_sql(
+                "SELECT setval(%s, %s, true)", (seq_result, int(max_id))
+            )
     log("Synthetic test data inserted: 2 users, 12 expenses, 2 savings goals")
 
 
