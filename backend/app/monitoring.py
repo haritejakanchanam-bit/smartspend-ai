@@ -157,7 +157,8 @@ def _check_and_set_cooldown_redis(client: redis.Redis, fingerprint: str) -> tupl
 def _is_postgresql() -> bool:
     """Check if the database is PostgreSQL."""
     try:
-        return engine.dialect.name == "postgresql"
+        # Support both "postgresql://" and "postgresql+psycopg2://" URLs
+        return engine.dialect.name in {"postgresql", "psycopg2"}
     except Exception:
         return False
 

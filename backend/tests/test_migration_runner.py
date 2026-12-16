@@ -44,7 +44,17 @@ class MigrationRunnerTests(unittest.TestCase):
             with engine.connect() as connection:
                 state = plan(connection)
             self.assertIsNone(state["blocked"])
-            self.assertTrue(all(item["state"] == "covered-by-baseline" for item in state["items"]))
+            # Migrations whose version number <= covered_through (11) are
+            # covered by the bootstrap baseline; migrations > 11 are pending
+            # until their actual SQL executes (e.g. migration 012).
+            for item in state["items"]:
+                num = int(item["version"])
+                if num <= 11:
+                    self.assertEqual(item["state"], "covered-by-baseline",
+                                     f"Migration {item['version']} should be covered-by-baseline")
+                else:
+                    self.assertEqual(item["state"], "pending",
+                                     f"Migration {item['version']} should be pending until SQL executes")
         finally:
             engine.dispose()
 
