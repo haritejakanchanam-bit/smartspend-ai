@@ -38,6 +38,7 @@ jobs:
           DATABASE_URL: sqlite:///./ci_test.db
           JWT_SECRET_KEY: ci-test-secret-key-at-least-32-characters-long
           REDIS_URL: ""
+          FRONTEND_ORIGINS: http://localhost:5173
         run: |
           python -m pytest tests -v \
             --ignore=tests/test_rls_integration.py
@@ -97,6 +98,7 @@ jobs:
           EMAIL_SENDER: test@example.com
           REDIS_URL: ""
           SMARTSPEND_MIGRATION_TARGET: staging
+          FRONTEND_ORIGINS: https://app-staging.smartspend.ai,http://localhost:5173
         run: python scripts/wait_for_postgres.py
 
       - name: Initialize CI database
@@ -118,6 +120,7 @@ jobs:
           EMAIL_SENDER: test@example.com
           REDIS_URL: ""
           SMARTSPEND_MIGRATION_TARGET: staging
+          FRONTEND_ORIGINS: https://app-staging.smartspend.ai,http://localhost:5173
         run: python -m scripts.ci_init_database
 
       - name: Run database migrations (verify ledger)
@@ -131,6 +134,7 @@ jobs:
           FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
           BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
           SMARTSPEND_MIGRATION_TARGET: staging
+          FRONTEND_ORIGINS: https://app-staging.smartspend.ai,http://localhost:5173
         run: python -m scripts.migrate --execute --target staging --yes
 
       - name: Run PostgreSQL integration tests
@@ -152,6 +156,7 @@ jobs:
           EMAIL_SENDER: test@example.com
           REDIS_URL: ""
           SMARTSPEND_MIGRATION_TARGET: staging
+          FRONTEND_ORIGINS: http://localhost:5173
         run: |
           python -m pytest \
             tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres \
