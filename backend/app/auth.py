@@ -240,7 +240,7 @@ def register(
     # Check for existing user via SECURITY DEFINER function (prevents enumeration via function behavior) - PostgreSQL only
     if db.bind and db.bind.dialect.name == "postgresql":
         result = db.execute(
-            text("SELECT * FROM auth_find_user_by_email(:email::text)"),
+            text("SELECT * FROM auth_find_user_by_email(CAST(:email AS text))"),
             {"email": data.email}
         ).mappings().first()
     else:
@@ -369,7 +369,7 @@ def login(
     # Use SECURITY DEFINER function for PostgreSQL, fallback for SQLite (tests)
     if db.bind and db.bind.dialect.name == "postgresql":
         user_data = db.execute(
-            text("SELECT * FROM auth_find_user_by_email(:email::text)"),
+            text("SELECT * FROM auth_find_user_by_email(CAST(:email AS text))"),
             {"email": normalized_email}
         ).mappings().first()
     else:
