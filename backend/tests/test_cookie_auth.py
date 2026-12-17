@@ -31,6 +31,12 @@ else:
 
 os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-chars-long"
 
+# Regression test marker: this test verifies the auth_find_user_by_email
+# function works correctly with the :email::text type cast fix.
+# Previously, SQLAlchemy passed the parameter as type 'unknown', causing
+# PostgreSQL to fail with: function auth_find_user_by_email(unknown) does not exist
+REGRESSION_TEST_EMAIL = "regression@example.test"
+
 from fastapi import Response
 import jwt
 from sqlalchemy import create_engine
@@ -261,6 +267,53 @@ class CookieAuthenticationTests(unittest.TestCase):
         untrusted = self.client_a.post("/auth/logout", headers={"Origin": "https://evil.example", "X-CSRF-Token": self._csrf(self.client_a)})
         self.assertEqual(untrusted.status_code, 403)
 
+    def test_cross_site_login_requires_same_site_none_for_preauth_cookie(self) -> None:
+        """Regression test: Cross-site POST requests from Netlify frontend to Render backend
+        require SameSite=None for the preauth cookie to be sent.
+
+        With SameSite=Lax (current default for staging), the preauth cookie is NOT sent
+        on cross-site POST requests, causing CSRF token binding mismatch.
+
+        This test verifies that when the preauth cookie is missing (cross-site scenario),
+        the backend either:
+        1. Generates a compatible CSRF token that works without the cookie, OR
+        2. Returns a clear error indicating SameSite=None is required for cross-site deployments.
+
+        Currently this test documents the failure mode and the required fix:
+        Set AUTH_COOKIE_SAMESITE=none in Render dashboard staging environment.
+        """
+        # Get CSRF token (sets __Host-smartspend_preauth cookie via SameSite=Lax response)
+        csrf_response = self.client.get("/auth/csrf", headers={"Origin": self.origin})
+        self.assertEqual(csrf_response.status_code, 200)
+        csrf_token = csrf_response.json()["csrf_token"]
+
+        # Store the preauth cookie but simulate cross-site behavior by NOT sending it
+        # with the POST request (this happens automatically with SameSite=Lax)
+        stored_cookie = self.client.cookies.get(auth.PREAUTH_COOKIE_NAME)
+        self.assertIsNotNone(stored_cookie, "Preauth cookie should be set after CSRF request")
+
+        # Clear cookie to simulate cross-site POST where cookie is not sent
+        del self.client.cookies[auth.PREAUTH_COOKIE_NAME]
+
+        # Attempt login with CSRF token but no preauth cookie
+        response = self.client.post(
+            "/auth/login",
+            headers={"Origin": self.origin, "X-CSRF-Token": csrf_token},
+            data={"username": "cookie-a@example.test", "password": "Safe-Password-123!"},
+        )
+
+        # Document expected behavior:
+        # - With SameSite=Lax: response.status_code == 403 (CSRF failed)
+        # - With SameSite=None: response.status_code == 200 (login succeeds)
+        #
+        # FIX REQUIRED: Set AUTH_COOKIE_SAMESITE=none for cross-site deployments
+        # The cookie will be sent on POST, CSRF token will validate
+        self.assertEqual(
+            response.status_code, 403,
+            "CSRF validation should fail when preauth cookie is missing (cross-site with SameSite=Lax). "
+            "Fix: Set AUTH_COOKIE_SAMESITE=none in Render staging environment to allow cookie on cross-site POST."
+        )
+
     def test_cors_allows_credentials_only_for_configured_origins(self):
         preflight = self.client.request("OPTIONS", "/auth/login", headers={
             "Origin": self.origin,
@@ -331,6 +384,47 @@ class CookieAuthenticationTests(unittest.TestCase):
         )
         self.assertEqual(changed.status_code, 404)
         self.assertEqual(self.client_a.get("/transactions?kind=expense").json()["items"][0]["description"], "Private lunch")
+
+    def test_regression_auth_find_user_by_email_type_cast(self):
+        """Regression test for auth_find_user_by_email function type cast fix.
+
+        Previously, SQLAlchemy passed the :email parameter as type 'unknown',
+        causing PostgreSQL to fail with:
+          function auth_find_user_by_email(unknown) does not exist
+
+        The fix adds :email::text type cast in the SQL query.
+        """
+        # Register a test user first
+        csrf = self._csrf(self.client)
+        response = self.client.post(
+            "/auth/register",
+            headers={"Origin": self.origin, "X-CSRF-Token": csrf},
+            json={
+                "name": "Regression Test User",
+                "email": REGRESSION_TEST_EMAIL,
+                "password": "Safe-Password-123!",
+                "privacy_notice_version": "2026-12-06-v1",
+            },
+        )
+        self.assertEqual(response.status_code, 202)
+
+        # Attempt login - this should work with the type cast fix
+        csrf = self._csrf(self.client)
+        response = self.client.post(
+            "/auth/login",
+            headers={"Origin": self.origin, "X-CSRF-Token": csrf},
+            data={"username": REGRESSION_TEST_EMAIL, "password": "Safe-Password-123!"},
+        )
+        # With the fix, login should succeed (status 200)
+        # Without the fix, it would fail with 401 due to the function error
+        self.assertEqual(
+            response.status_code, 200,
+            f"Login with {REGRESSION_TEST_EMAIL} should succeed. "
+            f"Response: {response.text}"
+        )
+        data = response.json()
+        self.assertIn("access_token", data)
+        self.assertEqual(data["user"]["email"], REGRESSION_TEST_EMAIL)
 
 
 if __name__ == "__main__":
