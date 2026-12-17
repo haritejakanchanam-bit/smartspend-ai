@@ -392,7 +392,9 @@ class CookieAuthenticationTests(unittest.TestCase):
         causing PostgreSQL to fail with:
           function auth_find_user_by_email(unknown) does not exist
 
-        The fix adds :email::text type cast in the SQL query.
+        The fix uses CAST(:email AS text) in the SQL query to explicitly
+        cast the bind parameter from unknown to text, matching the PostgreSQL
+        function signature auth_find_user_by_email(p_email text).
         """
         # Register a test user first
         csrf = self._csrf(self.client)
@@ -408,7 +410,7 @@ class CookieAuthenticationTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 202)
 
-        # Attempt login - this should work with the type cast fix
+        # Attempt login - this should work with the CAST(:email AS text) fix
         csrf = self._csrf(self.client)
         response = self.client.post(
             "/auth/login",
