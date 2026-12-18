@@ -35,7 +35,10 @@ from sqlalchemy.pool import StaticPool
 #
 # Detect CI PostgreSQL integration test mode: if DATABASE_URL is already a
 # postgresql:// URL, we're in CI and should preserve it.
-_is_ci_postgres = os.getenv("DATABASE_URL", "").startswith("postgresql")
+# CI PostgreSQL integration test mode detection - must be at module level before imports
+# Check original DATABASE_URL before any modifications
+_ORIGINAL_DATABASE_URL = os.getenv("DATABASE_URL", "")
+_is_ci_postgres = _ORIGINAL_DATABASE_URL.startswith("postgresql")
 
 if _is_ci_postgres:
     # CI mode: preserve CI-provided DATABASE_URL, but force test-friendly settings
@@ -114,28 +117,33 @@ class MonitoringTests(unittest.TestCase):
         import app.monitoring as monitoring
         monitoring._alert_cooldowns.clear()
 
-        # Create fresh in-memory database
-        self.engine = create_engine(
-            "sqlite:///:memory:",
-            connect_args={"check_same_thread": False},
-            poolclass=StaticPool,
-        )
-        Base.metadata.create_all(bind=self.engine)
+        # Create fresh in-memory database only for local tests (not CI PostgreSQL)
+        if not _is_ci_postgres:
+            self.engine = create_engine(
+                "sqlite:///:memory:",
+                connect_args={"check_same_thread": False},
+                poolclass=StaticPool,
+            )
+            Base.metadata.create_all(bind=self.engine)
 
-        def override_db():
-            db = Session(bind=self.engine)
-            try:
-                yield db
-            finally:
-                db.close()
+            def override_db():
+                db = Session(bind=self.engine)
+                try:
+                    yield db
+                finally:
+                    db.close()
 
-        app.dependency_overrides[get_db] = override_db
+            app.dependency_overrides[get_db] = override_db
+        else:
+            self.engine = None
+
         self.client = ASGITestClient(app)
 
     def tearDown(self):
         app.dependency_overrides.clear()
-        Base.metadata.drop_all(bind=self.engine)
-        self.engine.dispose()
+        if not _is_ci_postgres and self.engine is not None:
+            Base.metadata.drop_all(bind=self.engine)
+            self.engine.dispose()
 
         # Restore environment
         for key, value in self.original_env.items():
@@ -146,9 +154,14 @@ class MonitoringTests(unittest.TestCase):
 
     def _get_session_factory(self):
         """Return a session factory for testing."""
-        def factory():
-            return Session(bind=self.engine)
-        return factory
+        if not _is_ci_postgres:
+            def factory():
+                return Session(bind=self.engine)
+            return factory
+        else:
+            # In CI PostgreSQL mode, use the actual database session
+            from app.database import SessionLocal
+            return SessionLocal
 
     # ============================================================
     # Health Check Tests

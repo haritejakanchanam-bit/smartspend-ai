@@ -35,12 +35,37 @@ def main() -> int:
     pg_user = os.getenv("PG_USER", "smartspend_test")
     pg_password = os.getenv("PG_PASSWORD", "temporary_test_password")
 
-    database_url = f"postgresql+psycopg2://{pg_user}:{pg_password}@{pg_host}:{pg_port}/{pg_db}"
+    # Local PostgreSQL doesn't support SSL; disable it for CI localhost connections
+    database_url = f"postgresql+psycopg2://{pg_user}:{pg_password}@{pg_host}:{pg_port}/{pg_db}?sslmode=disable"
 
     print(f"Connecting to PostgreSQL at {pg_host}:{pg_port}/{pg_db}")
     print(f"Database URL: postgresql+psycopg2://{pg_user}:***@{pg_host}:{pg_port}/{pg_db}")
 
-    # Set required environment variables
+    # Step 1: Verify PostgreSQL connection
+    print("\n=== Step 1: Verifying PostgreSQL connection ===")
+    try:
+        import psycopg2
+        conn = psycopg2.connect(
+            host=pg_host,
+            port=int(pg_port),
+            user=pg_user,
+            password=pg_password,
+            dbname=pg_db,
+            connect_timeout=10,
+            sslmode="disable",
+        )
+        with conn.cursor() as cur:
+            cur.execute("SELECT version();")
+            version = cur.fetchone()[0]
+            print(f"[OK] Connected to: {version}")
+        conn.close()
+    except Exception as e:
+        print(f"[FAIL] Failed to connect to PostgreSQL: {e}")
+        print("Make sure the Docker container 'postgres-smartspend' is running on port 5432")
+        return 1
+
+    # Step 2: Run PostgreSQL-specific tests
+    print("\n=== Step 2: Running PostgreSQL monitoring tests ===")
     env = os.environ.copy()
     env.update({
         "DATABASE_URL": database_url,
@@ -58,72 +83,21 @@ def main() -> int:
         "REDIS_URL": "",  # Empty = not configured, will test in-memory fallback
     })
 
-    # Step 1: Verify PostgreSQL connection
-    print("\n=== Step 1: Verifying PostgreSQL connection ===")
-    try:
-        import psycopg2
-        conn = psycopg2.connect(
-            host=pg_host,
-            port=int(pg_port),
-            user=pg_user,
-            password=pg_password,
-            dbname=pg_db,
-            connect_timeout=10,
-        )
-        with conn.cursor() as cur:
-            cur.execute("SELECT version();")
-            version = cur.fetchone()[0]
-            print(f"[OK] Connected to: {version}")
-        conn.close()
-    except Exception as e:
-        print(f"[FAIL] Failed to connect to PostgreSQL: {e}")
-        print("Make sure the Docker container 'postgres-smartspend' is running on port 5432")
-        return 1
-
-    # Step 2: Run migrations
-    print("\n=== Step 2: Running database migrations ===")
-    try:
-        # First check migration status
-        result = subprocess.run([
-            sys.executable, "-m", "scripts.migrate"
-        ], cwd="backend", env=env, capture_output=True, text=True, timeout=60)
-        print(result.stdout)
-        if result.stderr:
-            print(result.stderr, file=sys.stderr)
-
-        # Apply pending migrations
-        print("Applying pending migrations...")
-        result = subprocess.run([
-            sys.executable, "-m", "scripts.migrate", "--execute", "--target", "staging"
-        ], cwd="backend", env=env, capture_output=True, text=True, timeout=120)
-        print(result.stdout)
-        if result.stderr:
-            print(result.stderr, file=sys.stderr)
-        if result.returncode != 0:
-            print("Note: Migration may have already been applied or no pending migrations")
-    except subprocess.TimeoutExpired:
-        print("[FAIL] Migration timed out")
-        return 1
-    except Exception as e:
-        print(f"[FAIL] Migration failed: {e}")
-        return 1
-
-    # Step 3: Run PostgreSQL-specific tests
-    print("\n=== Step 3: Running PostgreSQL monitoring tests ===")
     test_classes = [
-        "tests.test_monitoring.MonitoringTests.test_concurrent_alert_dispatch_postgres",
-        "tests.test_monitoring.MonitoringTests.test_recovery_notification_dispatch_postgres",
+        "tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres",
+        "tests/test_monitoring.py::MonitoringTests::test_recovery_notification_dispatch_postgres",
+        "tests/test_monitoring.py::MonitoringTests::test_redis_unavailable_fallback_to_postgres",
+        "tests/test_monitoring.py::MonitoringTests::test_postgres_unavailable_fallback_to_inmemory",
     ]
 
-    test_path = " ".join(test_classes)
     cmd = [
         sys.executable, "-m", "pytest",
-        test_path,
+        *test_classes,
         "-v", "--tb=short"
     ]
 
     try:
-        result = subprocess.run(cmd, cwd="backend", env=env, timeout=120)
+        result = subprocess.run(cmd, env=env, timeout=120, cwd=".")
         return result.returncode
     except subprocess.TimeoutExpired:
         print("[FAIL] Tests timed out")

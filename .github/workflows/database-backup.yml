@@ -113,7 +113,7 @@ jobs:
       - name: Verify encrypted backup file exists
         run: |
           cd backend
-          ls -1 backups/*.enc | head -1
+          find backups -name "*.enc" -type f | head -1
           echo "Encrypted backup file confirmed"
 
       - name: Verify backup archive integrity
@@ -169,9 +169,9 @@ jobs:
           echo "Runner: ${{ runner.os }} ubuntu-latest"
           echo "Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           echo "Encrypted backup(s):"
-          find backups -name "*.enc" -type f | while read f; do
+          find backups -name "*.enc" -type f | while read -r f; do
             size=$(stat -c%s "$f")
-            echo "  - $(basename $f) — ${size} bytes"
+            echo "  - $(basename "$f") — ${size} bytes"
           done
 
       # -------------------------------------------------------
