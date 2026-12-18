@@ -2,7 +2,7 @@
 const configuredApiRoot = import.meta.env.VITE_API_BASE_URL?.trim();
 const API_ROOT = (
   configuredApiRoot ||
-  (import.meta.env.DEV ? "http://127.0.0.1:18000" : "")
+  (import.meta.env.DEV ? "http://127.0.0.1:18006" : "")
 ).replace(/\/+$/, "");
 
 export function clearCsrfToken() {

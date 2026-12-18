@@ -42,3 +42,32 @@ NIGHTLY.lock
 =
 =*
 *.bak
+
+# Root-level diagnostic scripts and CI artifacts (explicitly anchored)
+/test_*.py
+/debug_*.py
+/run_*.py
+/verify_*.py
+/fix_*.py
+/repro_*.py
+/setup_*.py
+/check_*.py
+/list_*.py
+/_*.py
+/cred.txt
+
+# CI run reports (timestamped, ephemeral)
+/SMARTSPEND_AI_*.md
+
+# Tool binaries & downloads
+/actionlint*
+/gitleaks*
+/*.exe
+/*.zip
+
+# Temp directories
+/.bin/
+/tmp_check/
+
+# Docker override (local dev only)
+/docker-compose.override.yml

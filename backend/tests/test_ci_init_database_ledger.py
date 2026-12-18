@@ -11,7 +11,7 @@ import ci_init_database
 class TestCiInitDatabaseLedger(unittest.TestCase):
     def setUp(self):
         # Using a test postgres instance for ledger validation
-        self.db_url = "postgresql://smartspend_test:password@localhost:5432/smartspend_test"
+        self.db_url = "postgresql://smartspend_test:temporary_test_password@localhost:5432/smartspend_test"
         self.engine = create_engine(self.db_url)
         with self.engine.begin() as conn:
             conn.execute(text("DROP TABLE IF EXISTS schema_migrations CASCADE"))

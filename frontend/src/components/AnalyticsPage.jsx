@@ -2,14 +2,20 @@ import React, { useMemo } from "react";
 import { LineChart, Sparkles } from "lucide-react";
 import { CATEGORIES, CATEGORY_ICONS, formatMoney, getMonthKey } from "../App.jsx";
 
+// Module-level snapshot initialized once at load time
+const _baseTimeSnapshot = (() => {
+  const now = new Date();
+  return { baseMonth: now.getMonth(), baseYear: now.getFullYear() };
+})();
+
 function AnalyticsPage({ expenses }) {
+  const { baseMonth, baseYear } = _baseTimeSnapshot;
   const months = useMemo(() => {
-    const now = new Date();
     return Array.from({ length: 8 }, (_, index) => {
-      const date = new Date(now.getFullYear(), now.getMonth() - 7 + index, 1);
+      const date = new Date(baseYear, baseMonth - 7 + index, 1);
       return { key: getMonthKey(date), label: date.toLocaleString("en-IN", { month: "short" }), fullLabel: date.toLocaleString("en-IN", { month: "short", year: "numeric" }) };
     });
-  }, []);
+  }, [baseMonth, baseYear]);
 
   const categories = useMemo(() => [...new Set([...CATEGORIES, ...expenses.map((expense) => expense.category).filter(Boolean)])], [expenses]);
 

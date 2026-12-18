@@ -7,15 +7,19 @@ function PrivacyCentre({ user, onUserChange, onAccountDeleted }) {
   const [consents, setConsents] = useState(null);
   const [requests, setRequests] = useState([]);
   const [config, setConfig] = useState(null);
-  const [profile, setProfile] = useState({ name: user?.name || "", monthly_income: String(user?.monthly_income || 0) });
+  const initialProfile = React.useMemo(() => ({ name: user?.name || "", monthly_income: String(user?.monthly_income || 0) }), [user?.name, user?.monthly_income]);
+  const [profile, setProfile] = useState(initialProfile);
   const [requestForm, setRequestForm] = useState({ request_type: "correction", message: "" });
   const [deletePassword, setDeletePassword] = useState("");
   const [deleteConfirmed, setDeleteConfirmed] = useState(false);
   const [showDeleteForm, setShowDeleteForm] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [operatorRequests, setOperatorRequests] = useState([]);
+
+  const canManagePrivacy = user?.can_manage_privacy;
+  const mountedRef = useRef(false);
 
   const reload = useCallback(async () => {
     setBusy(true);
@@ -31,7 +35,7 @@ function PrivacyCentre({ user, onUserChange, onAccountDeleted }) {
       setConsents(consentData);
       setRequests(requestData);
       setConfig(publicConfig);
-      if (user?.can_manage_privacy) {
+      if (canManagePrivacy) {
         setOperatorRequests(await apiRequest("/privacy/admin/requests"));
       } else {
         setOperatorRequests([]);
@@ -41,12 +45,15 @@ function PrivacyCentre({ user, onUserChange, onAccountDeleted }) {
     } finally {
       setBusy(false);
     }
-  }, [user?.can_manage_privacy]);
+  }, [canManagePrivacy]);
 
-  useEffect(() => { reload(); }, [reload]);
+  // Initial load - use effect with empty deps to run once on mount
   useEffect(() => {
-    setProfile({ name: user?.name || "", monthly_income: String(user?.monthly_income || 0) });
-  }, [user?.name, user?.monthly_income]);
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      reload();
+    }
+  }, [canManagePrivacy, reload]);
 
   async function saveProfile(event) {
     event.preventDefault();

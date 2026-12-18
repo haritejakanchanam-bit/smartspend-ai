@@ -73,10 +73,10 @@ def main() -> int:
         with conn.cursor() as cur:
             cur.execute("SELECT version();")
             version = cur.fetchone()[0]
-            print(f"✓ Connected to: {version}")
+            print(f"[OK] Connected to: {version}")
         conn.close()
     except Exception as e:
-        print(f"✗ Failed to connect to PostgreSQL: {e}")
+        print(f"[FAIL] Failed to connect to PostgreSQL: {e}")
         print("Make sure the Docker container 'postgres-smartspend' is running on port 5432")
         return 1
 
@@ -102,10 +102,10 @@ def main() -> int:
         if result.returncode != 0:
             print("Note: Migration may have already been applied or no pending migrations")
     except subprocess.TimeoutExpired:
-        print("✗ Migration timed out")
+        print("[FAIL] Migration timed out")
         return 1
     except Exception as e:
-        print(f"✗ Migration failed: {e}")
+        print(f"[FAIL] Migration failed: {e}")
         return 1
 
     # Step 3: Run PostgreSQL-specific tests
@@ -126,10 +126,10 @@ def main() -> int:
         result = subprocess.run(cmd, cwd="backend", env=env, timeout=120)
         return result.returncode
     except subprocess.TimeoutExpired:
-        print("✗ Tests timed out")
+        print("[FAIL] Tests timed out")
         return 1
     except Exception as e:
-        print(f"✗ Test execution failed: {e}")
+        print(f"[FAIL] Test execution failed: {e}")
         return 1
 
 
