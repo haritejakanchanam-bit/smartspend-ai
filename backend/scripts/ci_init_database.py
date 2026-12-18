@@ -302,27 +302,95 @@ def execute_migrations(engine: Engine, migrations: list[dict]) -> list[str]:
     return applied
 
 
+def get_executed_migration_numbers(engine: Engine, migrations: list[dict]) -> set[int]:
+    """Return the set of migration numbers that were actually executed (not baseline).
+
+    This function queries the database's ``schema_migrations`` table to determine
+    which migrations have actually been executed, rather than simply filtering
+    the discovered file list by version number.  This prevents a migration that
+    exists as a file but was never run from being counted as executed.
+
+    Only migrations with source='migration' are counted (baseline entries are excluded).
+
+    Parameters
+    ----------
+    engine : Engine
+        The SQLAlchemy engine connected to the CI PostgreSQL database.
+    migrations : list[dict[str, Any]]
+        The full list of discovered migrations (as returned by :func:`discover_migrations`).
+
+    Returns
+    -------
+    set[int]
+        The set of migration numbers that appear in the ``schema_migrations`` ledger
+        with source='migration'.
+    """
+    executed: set[int] = set()
+    with engine.begin() as conn:
+        applied_rows = conn.execute(text("SELECT version, source FROM schema_migrations")).fetchall()
+        for row in applied_rows:
+            version: str = row[0]
+            source: str = row[1]
+            # Only count actual migrations, not bootstrap entries
+            if source != 'migration':
+                continue
+            # Strip leading zeros for comparison, e.g. "012" -> 12
+            try:
+                num = int(version)
+            except ValueError:
+                continue
+            executed.add(num)
+    return executed
+
+
 def record_bootstrap_baseline(engine: Engine, migrations: list[dict]) -> None:
-    """Record a bootstrap baseline covering through migration 011."""
-    log("Recording bootstrap baseline (covers through migration 011)...")
-    # Build schema signature from all applied migrations
+    """Record a bootstrap baseline covering through the last actually-executed migration.
+
+    Only migrations that have source='migration' in the schema_migrations ledger
+    are considered "covered by baseline".  Migration 012 is only marked as covered
+    if its successful execution is recorded in the ledger.
+
+    Parameters
+    ----------
+    engine : Engine
+        The SQLAlchemy engine connected to the CI PostgreSQL database.
+    migrations : list[dict]
+        The full list of discovered migrations.
+    """
+    log("Recording bootstrap baseline (covers through last executed migration)...")
+
+    # Determine which migrations were actually executed (source='migration')
+    executed = get_executed_migration_numbers(engine, migrations)
+
+    # Find the highest executed migration number <= 11 (baseline only covers through 011)
+    executed_up_to_11 = {n for n in executed if n <= 11}
+    if executed_up_to_11:
+        covered_through = max(executed_up_to_11)
+    else:
+        # No migrations executed yet - cover through legacy schema (010)
+        # but we need at least the legacy tables, so cover through 011 as minimum
+        covered_through = 11
+
+    log(f"Last executed migration (<=11): {covered_through}, executing: {sorted(executed)}")
+
+    # Build schema signature from actually-executed migrations only (<= 11)
+    executed_migrations = [m for m in migrations if int(m["version"]) in executed and int(m["version"]) <= 11]
     schema_signature_parts = []
-    for migration in migrations:
-        if migration["number"] <= 11:
-            schema_signature_parts.append(f"{migration['version']}:{migration['checksum'][:16]}")
+    for migration in executed_migrations:
+        schema_signature_parts.append(f"{migration['version']}:{migration['checksum'][:16]}")
     schema_signature = "|".join(schema_signature_parts)
 
     with engine.begin() as conn:
         ensure_ledger_table(conn)
         conn.execute(text("""
             INSERT INTO schema_migrations (version, checksum, source, covered_through)
-            VALUES ('bootstrap-current', :checksum, 'bootstrap', 11)
+            VALUES ('bootstrap-current', :checksum, 'bootstrap', :covered_through)
             ON CONFLICT (version) DO UPDATE SET
                 checksum = EXCLUDED.checksum,
                 source = EXCLUDED.source,
                 covered_through = EXCLUDED.covered_through,
                 applied_at = NOW()
-        """), {"checksum": hashlib.sha256(schema_signature.encode()).hexdigest()})
+        """), {"checksum": hashlib.sha256(schema_signature.encode()).hexdigest(), "covered_through": covered_through})
     log("Bootstrap baseline recorded")
 
 
