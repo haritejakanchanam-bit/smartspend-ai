@@ -27,8 +27,8 @@ function percentageStyle(value) {
   return { '--height-percent': `${percentage}%` };
 }
 
-function todayInTaxYear() {
-  const today = new Date();
+function todayInTaxYear(date) {
+  const today = date instanceof Date ? date : new Date();
   const start = new Date(2026, 3, 1);
   const end = new Date(2027, 2, 31);
   const chosen = today < start ? start : today > end ? end : today;
@@ -50,8 +50,9 @@ function TaxPage() {
   const [deductionForm, setDeductionForm] = useState({ regime: "old", category: "80C", eligible_amount: "", description: "", eligibility_confirmed: false });
   const [paymentForm, setPaymentForm] = useState({ payment_type: "tds", amount: "", payment_date: todayInTaxYear(), reference: "", source_note: "", user_marked_supported: false });
   const [invoiceForm, setInvoiceForm] = useState({ invoice_date: todayInTaxYear(), supplier_name: "", invoice_number: "", supplier_gstin: "", invoice_value: "", cgst: "", sgst: "", igst: "", cess: "", notes: "", source: "manual" });
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(true);
   const [scanBusy, setScanBusy] = useState(false);
+  const mountedRef = useRef(false);
   const [scanReviewed, setScanReviewed] = useState(false);
   const [scanText, setScanText] = useState("");
   const [notice, setNotice] = useState("");
@@ -92,7 +93,12 @@ function TaxPage() {
     }
   }, []);
 
-  useEffect(() => { reload(); }, [reload]);
+  useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      reload();
+    }
+  }, [reload]);
 
   const groupedPayments = useMemo(() => payments.reduce((total, item) => {
     total[item.payment_type] = (total[item.payment_type] || 0) + Number(item.amount || 0);

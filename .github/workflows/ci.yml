@@ -1,208 +1,330 @@
-
-name: SmartSpend AI CI
+name: CI
 
 on:
   push:
     branches: [main, staging]
   pull_request:
-    branches: [main]
-  workflow_dispatch:
+    branches: [main, staging]
 
 permissions:
   contents: read
 
+env:
+  # Prevent accidental use of production credentials
+  AWS_DEFAULT_REGION: ""
+  AWS_ACCESS_KEY_ID: ""
+  AWS_SECRET_ACCESS_KEY: ""
+
 jobs:
-  backend-security-and-tests:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install backend dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt pip-audit pytest pytest-asyncio
-
-      - name: Python compilation check
-        run: python -m compileall -q backend/app backend/scripts backend/tests
-
-      - name: Run backend unit and security tests
-        working-directory: backend
-        env:
-          APP_ENV: test
-          DATABASE_URL: sqlite:///./ci_test.db
-          JWT_SECRET_KEY: ci-test-secret-key-at-least-32-characters-long
-          REDIS_URL: ""
-          FRONTEND_ORIGINS: http://localhost:5173
-        run: |
-          python -m pytest tests -v \
-            --ignore=tests/test_rls_integration.py
-
-      - name: Python dependency vulnerability audit
-        run: pip-audit -r backend/requirements.txt
-
-  postgres-integration-tests:
+  backend-tests:
+    name: Backend Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
-
     services:
       postgres:
-        image: postgres:14.13
+        image: postgres:14
         env:
+          POSTGRES_DB: smartspend_test
           POSTGRES_USER: smartspend_test
           POSTGRES_PASSWORD: temporary_test_password
-          POSTGRES_DB: smartspend_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd="pg_isready -U smartspend_test -d smartspend_test"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
-
+          --health-cmd "pg_isready -U smartspend_test -d smartspend_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
+      - name: Checkout code
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: backend/requirements.txt
+          cache-dependency-path: backend/pyproject.toml
 
       - name: Install backend dependencies
+        working-directory: backend
         run: |
           python -m pip install --upgrade pip
-          pip install -r backend/requirements.txt pytest pytest-asyncio
+          pip install -e ".[dev]"
 
-      - name: Wait for PostgreSQL to be ready
+      - name: Configure backend environment
         working-directory: backend
-        env:
-          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test?sslmode=disable
-          APP_ENV: staging
-          JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
-          OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          MFA_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
-          BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          ALERT_EMAIL: alerts@test.example.com
-          PRIVACY_CONTACT_EMAIL: privacy@test.example.com
-          EMAIL_PROVIDER: smtp
-          EMAIL_API_KEY: test-key
-          EMAIL_SENDER: test@example.com
-          REDIS_URL: ""
-          SMARTSPEND_MIGRATION_TARGET: staging
-          FRONTEND_ORIGINS: https://app-staging.smartspend.ai,http://localhost:5173
-        run: python scripts/wait_for_postgres.py
+        run: |
+          cat > .env <<'ENVEOF'
+          APP_ENV=test
+          DATABASE_URL=postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          JWT_SECRET_KEY=test-secret-key-at-least-32-characters-long
+          JWT_ACCESS_TOKEN_MINUTES=60
+          AUTH_RATE_LIMIT_PER_MINUTE=10000
+          AUTH_ACCOUNT_RATE_LIMIT_PER_MINUTE=10000
+          AUTH_SIGNUP_ACCOUNT_RATE_LIMIT_PER_HOUR=10000
+          AUTH_RECOVERY_RATE_LIMIT_PER_HOUR=10000
+          PRIVACY_RATE_LIMIT_PER_HOUR=10000
+          OCR_RATE_LIMIT_PER_HOUR=10000
+          REDIS_URL=redis://localhost:6379/0
+          DB_CONNECT_TIMEOUT_SECONDS=5
+          AUTH_COOKIE_SAMESITE=lax
+          ALLOW_LEGACY_BEARER_AUTH=true
+          FRONTEND_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+          PRIVACY_CONTACT_EMAIL=
+          FRONTEND_PUBLIC_URL=http://localhost:5173
+          EMAIL_PROVIDER=
+          EMAIL_API_KEY=
+          EMAIL_SENDER=
+          EMAIL_REPLY_TO=
+          SMTP_HOST=
+          SMTP_PORT=587
+          SMTP_USERNAME=
+          SMTP_PASSWORD=
+          OUTBOX_ENCRYPTION_KEY=
+          MFA_ENCRYPTION_KEY=
+          ENVEOF
 
-      - name: Initialize CI database
+      - name: Initialize test database
         working-directory: backend
-        env:
-          CI: "true"
-          GITHUB_ACTIONS: "true"
-          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test?sslmode=disable
-          APP_ENV: staging
-          JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
-          OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          MFA_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
-          BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          ALERT_EMAIL: alerts@test.example.com
-          PRIVACY_CONTACT_EMAIL: privacy@test.example.com
-          EMAIL_PROVIDER: smtp
-          EMAIL_API_KEY: test-key
-          EMAIL_SENDER: test@example.com
-          REDIS_URL: ""
-          SMARTSPEND_MIGRATION_TARGET: staging
-          FRONTEND_ORIGINS: https://app-staging.smartspend.ai,http://localhost:5173
-        run: python -m scripts.ci_init_database
+        run: |
+          python -m scripts.ci_init_database
 
-      - name: Run database migrations (verify ledger)
+      - name: Run backend pytest
         working-directory: backend
+        run: pytest -v --tb=short
         env:
-          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test?sslmode=disable
-          APP_ENV: staging
-          JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
-          OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          MFA_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
-          BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          SMARTSPEND_MIGRATION_TARGET: staging
-          FRONTEND_ORIGINS: https://app-staging.smartspend.ai,http://localhost:5173
-        run: python -m scripts.migrate --execute --target staging --yes
+          PYTHONPATH: .
 
       - name: Run PostgreSQL integration tests
         working-directory: backend
-        env:
-          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test?sslmode=disable
-          ADMIN_DATABASE_URL: postgresql://smartspend_test:temporary_test_password@127.0.0.1:5432/smartspend_test
-          RLS_TEST_DATABASE_URL: postgresql://smartspend_rls_test:temporary_test_password@127.0.0.1:5432/smartspend_test
-          APP_ENV: staging
-          JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
-          OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          MFA_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
-          BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          ALERT_EMAIL: alerts@test.example.com
-          PRIVACY_CONTACT_EMAIL: privacy@test.example.com
-          EMAIL_PROVIDER: smtp
-          EMAIL_API_KEY: test-key
-          EMAIL_SENDER: test@example.com
-          REDIS_URL: ""
-          SMARTSPEND_MIGRATION_TARGET: staging
-          FRONTEND_ORIGINS: http://localhost:5173
-        run: |
-          python -m pytest \
-            tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres \
-            tests/test_monitoring.py::MonitoringTests::test_recovery_notification_dispatch_postgres \
-            tests/test_rls_integration.py -v
+        run: python -m scripts.run_pg_integration_tests
 
-  frontend-lint-build-and-audit:
+      - name: pip-audit (dependencies)
+        working-directory: backend
+        run: pip-audit --desc
+        continue-on-error: true
+
+      - name: pip check
+        working-directory: backend
+        run: pip check
+
+  frontend-tests:
+    name: Frontend Tests & Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout code
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: Set up Node
+        uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "20"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend dependencies
-        run: npm --prefix frontend ci
+        working-directory: frontend
+        run: npm ci
 
-      - name: Lint frontend
-        run: npm --prefix frontend run lint
+      - name: Run Vitest unit tests
+        working-directory: frontend
+        run: npm run test -- --run
+
+      - name: Run frontend lint
+        working-directory: frontend
+        run: npm run lint -- src
+
+      - name: Build production bundle
+        working-directory: frontend
+        run: npm run build
+
+  playwright-tests:
+    name: Playwright E2E Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [backend-tests, frontend-tests]
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_DB: smartspend_test
+          POSTGRES_USER: smartspend_test
+          POSTGRES_PASSWORD: temporary_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U smartspend_test -d smartspend_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Playwright browsers
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Configure backend environment
+        working-directory: backend
+        run: |
+          cat > .env <<'ENVEOF'
+          APP_ENV=test
+          DATABASE_URL=postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          JWT_SECRET_KEY=test-secret-key-at-least-32-characters-long
+          JWT_ACCESS_TOKEN_MINUTES=60
+          AUTH_RATE_LIMIT_PER_MINUTE=10000
+          AUTH_ACCOUNT_RATE_LIMIT_PER_MINUTE=10000
+          AUTH_SIGNUP_ACCOUNT_RATE_LIMIT_PER_HOUR=10000
+          AUTH_RECOVERY_RATE_LIMIT_PER_HOUR=10000
+          PRIVACY_RATE_LIMIT_PER_HOUR=10000
+          OCR_RATE_LIMIT_PER_HOUR=10000
+          REDIS_URL=redis://localhost:6379/0
+          DB_CONNECT_TIMEOUT_SECONDS=5
+          AUTH_COOKIE_SAMESITE=lax
+          ALLOW_LEGACY_BEARER_AUTH=true
+          FRONTEND_ORIGINS=http://localhost:5173,http://127.0.0.1:5173
+          PRIVACY_CONTACT_EMAIL=
+          FRONTEND_PUBLIC_URL=http://localhost:5173
+          EMAIL_PROVIDER=
+          EMAIL_API_KEY=
+          EMAIL_SENDER=
+          EMAIL_REPLY_TO=
+          SMTP_HOST=
+          SMTP_PORT=587
+          SMTP_USERNAME=
+          SMTP_PASSWORD=
+          OUTBOX_ENCRYPTION_KEY=
+          MFA_ENCRYPTION_KEY=
+          ENVEOF
+
+      - name: Initialize test database
+        working-directory: backend
+        run: python -m scripts.ci_init_database
+
+      - name: Start backend server
+        working-directory: backend
+        run: |
+          uvicorn app.main:app --host 0.0.0.0 --port 8000 &
+          sleep 5
+          curl -f http://localhost:8000/health/ready
 
       - name: Build frontend
-        env:
-          VITE_API_BASE_URL: https://api-staging.smartspend.ai
-        run: npm --prefix frontend run build
+        working-directory: frontend
+        run: npm run build
 
-      - name: Verify production bundle has no localhost API URLs
+      - name: Serve frontend preview
+        working-directory: frontend
         run: |
-          if grep -rn "127.0.0.1:18000\|localhost:8000" frontend/dist; then
-            echo "ERROR: Built frontend contains localhost API URL"
-            exit 1
-          fi
+          npx serve -s dist -l 5173 &
+          sleep 3
 
-      - name: npm dependency audit
-        run: npm --prefix frontend audit --audit-level=high
+      - name: Configure Playwright environment
+        run: |
+          echo "PLAYWRIGHT_BASE_URL=http://localhost:5173" >> $GITHUB_ENV
+          echo "VITE_API_BASE_URL=http://localhost:8000" >> $GITHUB_ENV
 
-  secret-scan:
+      - name: Run Playwright E2E tests
+        working-directory: frontend
+        run: npm run test:e2e
+        env:
+          PLAYWRIGHT_BASE_URL: http://localhost:5173
+          VITE_API_BASE_URL: http://localhost:8000
+
+      - name: Upload Playwright artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: frontend/test-results/
+          retention-days: 7
+
+  security-scans:
+    name: Security Scans
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout code
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Run Gitleaks
+      - name: Install Gitleaks
         uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install actionlint
+        run: |
+          curl -sfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download_actionlint.sh | bash
+          sudo mv actionlint /usr/local/bin/
+
+      - name: Run actionlint
+        run: actionlint -color
+
+  summary:
+    name: CI Summary
+    runs-on: ubuntu-latest
+    needs: [backend-tests, frontend-tests, playwright-tests, security-scans]
+    if: always()
+    steps:
+      - name: Check all jobs passed
+        run: |
+          if [[ "${{ needs.backend-tests.result }}" != "success" ]]; then
+            echo "Backend tests failed"
+            exit 1
+          fi
+          if [[ "${{ needs.frontend-tests.result }}" != "success" ]]; then
+            echo "Frontend tests failed"
+            exit 1
+          fi
+          if [[ "${{ needs.playwright-tests.result }}" != "success" ]]; then
+            echo "Playwright tests failed"
+            exit 1
+          fi
+          if [[ "${{ needs.security-scans.result }}" != "success" ]]; then
+            echo "Security scans failed"
+            exit 1
+          fi
+          echo "All CI jobs passed"

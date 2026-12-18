@@ -45,6 +45,12 @@ import {
    Complete frontend application
 ========================================================= */
 
+// Module-level snapshot initialized once at load time
+const _baseTimeSnapshot = (() => {
+  const now = new Date();
+  return { baseMonth: now.getMonth(), baseYear: now.getFullYear() };
+})();
+
 const CATEGORIES = [
   "Food",
   "Travel",
@@ -99,8 +105,9 @@ function getMonthKey(date = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
-function getDateInputValue(date = new Date()) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+function getDateInputValue(date) {
+  const d = date instanceof Date ? date : new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function App() {
@@ -208,7 +215,7 @@ function App() {
         if (active) setAuthUser(null);
       })
       .finally(() => {
-        if (active) setAuthReady(true);
+        if (active) Promise.resolve().then(() => setAuthReady(true));
       });
 
     return () => {
@@ -217,6 +224,7 @@ function App() {
   }, []);
 
   // Load the user's data whenever a session is established.
+  const userDataMountedRef = React.useRef(false);
   useEffect(() => {
     if (!authUser) {
       setExpenses([]);
@@ -227,7 +235,7 @@ function App() {
     }
 
     let active = true;
-    setAuthReady(false);
+    userDataMountedRef.current = true;
 
     const loadUserData = async () => {
       try {
@@ -1375,6 +1383,10 @@ function DashboardPage({
   usingSavedIncomeSetting,
 }) {
   const transactionCount = expenses.length;
+  const currentMonthLabel = React.useMemo(() => {
+    const { baseMonth, baseYear } = _baseTimeSnapshot;
+    return new Date(baseYear, baseMonth, 1).toLocaleString("en-IN", { month: "long", year: "numeric" });
+  }, []);
 
   return (
     <div className="page">
@@ -1385,7 +1397,7 @@ function DashboardPage({
           <h2>Good afternoon, {userName || "there"} <span aria-hidden="true">✦</span></h2>
           <p>A clear view of your money this month.</p>
         </div>
-        <div className="period-chip"><Calendar size={15} /> {new Date().toLocaleString("en-IN", { month: "long", year: "numeric" })}</div>
+        <div className="period-chip"><Calendar size={15} /> {currentMonthLabel}</div>
       </div>
 
       {/* STATS */}
@@ -2008,13 +2020,13 @@ function CategoryDetail({ category, summary, transactions, totalCount, period, s
 ========================================================= */
 
 function AnalyticsPage({ expenses }) {
-  const months = useMemo(() => {
-    const now = new Date();
+  const { baseMonth, baseYear } = _baseTimeSnapshot;
+  const months = React.useMemo(() => {
     return Array.from({ length: 8 }, (_, index) => {
-      const date = new Date(now.getFullYear(), now.getMonth() - 7 + index, 1);
+      const date = new Date(baseYear, baseMonth - 7 + index, 1);
       return { key: getMonthKey(date), label: date.toLocaleString("en-IN", { month: "short" }), fullLabel: date.toLocaleString("en-IN", { month: "short", year: "numeric" }) };
     });
-  }, []);
+  }, [baseMonth, baseYear]);
 
   const categories = useMemo(() => [...new Set([...CATEGORIES, ...expenses.map((expense) => expense.category).filter(Boolean)])], [expenses]);
 
