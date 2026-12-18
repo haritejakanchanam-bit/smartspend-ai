@@ -128,7 +128,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -190,7 +190,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
@@ -297,8 +297,8 @@ jobs:
 
       - name: Install actionlint
         run: |
-          curl -sfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download_actionlint.sh | bash
-          sudo mv actionlint /usr/local/bin/
+          curl -sfL https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz | tar xz -C /tmp
+          sudo mv /tmp/actionlint /usr/local/bin/
 
       - name: Run actionlint
         run: actionlint -color

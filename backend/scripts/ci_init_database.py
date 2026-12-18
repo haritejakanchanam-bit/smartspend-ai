@@ -23,9 +23,14 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from dotenv import load_dotenv
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.engine import make_url
+
+# Load .env from backend directory (CI workflow creates it there)
+# Use override=False to preserve existing environment variables
+load_dotenv(override=False)
 
 # ─── Constants ──────────────────────────────────────────────────────
 REQUIRED_CI_HOST = {"localhost", "127.0.0.1", "::1"}
