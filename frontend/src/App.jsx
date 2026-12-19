@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import "./App.css";
-import { apiRequest, login as apiLogin, register as apiRegister } from "./api.js";
+import { apiRequest, login as apiLogin, register as apiRegister, fetchAIInsights } from "./api.js";
 import TaxPage from "./TaxPage.jsx";
 import {
   LayoutDashboard,
@@ -123,6 +123,9 @@ function App() {
   const [authMessage, setAuthMessage] = useState("");
   const [authMode, setAuthMode] = useState("login");
   const [authForm, setAuthForm] = useState({ name: "", email: "", password: "", privacyAgreed: false });
+  const [recoveryForm, setRecoveryForm] = useState({ email: "", password: "", confirmPassword: "" });
+  const [recoveryToken, setRecoveryToken] = useState(null);
+  const [recoveryStep, setRecoveryStep] = useState("request");
   const [expenses, setExpenses] = useState([]);
   const [incomeTransactions, setIncomeTransactions] = useState([]);
   const [expenseCategories, setExpenseCategories] = useState([]);
@@ -223,15 +226,35 @@ function App() {
     };
   }, []);
 
+  // Handle recovery tokens from URL hash fragments
+  useEffect(() => {
+    const handleHashChange = () => {
+      const hash = window.location.hash.slice(1);
+      const params = new URLSearchParams(hash);
+      if (params.has("verify_token")) {
+        setRecoveryToken(params.get("verify_token"));
+        setRecoveryStep("verify");
+        setAuthMode("verify");
+      } else if (params.has("reset_token")) {
+        setRecoveryToken(params.get("reset_token"));
+        setRecoveryStep("reset");
+        setAuthMode("reset");
+      } else if (params.has("email_change_token")) {
+        setRecoveryToken(params.get("email_change_token"));
+        setRecoveryStep("email_change");
+        setAuthMode("email_change");
+      }
+    };
+    handleHashChange();
+    window.addEventListener("hashchange", handleHashChange);
+    return () => window.removeEventListener("hashchange", handleHashChange);
+  }, []);
+
   // Load the user's data whenever a session is established.
-  const userDataMountedRef = React.useRef(false);
+  const userDataMountedRef = useRef(false);
   useEffect(() => {
     if (!authUser) {
-      setExpenses([]);
-      setIncomeTransactions([]);
-      setExpenseCategories([]);
-      setIncomeCategories([]);
-      return undefined;
+      return;
     }
 
     let active = true;
@@ -538,6 +561,52 @@ function App() {
     }
   };
 
+  const handleRecovery = async (event) => {
+    event.preventDefault();
+    setAuthBusy(true);
+    setAuthMessage("");
+    try {
+      if (authMode === "reset") {
+        if (recoveryForm.password !== recoveryForm.confirmPassword) {
+          setAuthMessage("Passwords do not match.");
+          setAuthBusy(false);
+          return;
+        }
+        await apiRequest("/auth/password-reset/confirm", {
+          method: "POST",
+          body: JSON.stringify({ token: recoveryToken, new_password: recoveryForm.password }),
+        });
+        setAuthMessage("Password updated. Please sign in with your new password.");
+        setAuthMode("login");
+        setRecoveryForm({ email: "", password: "", confirmPassword: "" });
+        setRecoveryToken(null);
+        setRecoveryStep("request");
+      } else if (authMode === "verify") {
+        await apiRequest("/auth/email-verification/confirm", {
+          method: "POST",
+          body: JSON.stringify({ token: recoveryToken }),
+        });
+        setAuthMessage("Email verified. You can now sign in.");
+        setAuthMode("login");
+        setRecoveryToken(null);
+        setRecoveryStep("request");
+      } else if (authMode === "email_change") {
+        await apiRequest("/auth/email-change/confirm", {
+          method: "POST",
+          body: JSON.stringify({ token: recoveryToken }),
+        });
+        setAuthMessage("Email changed. Please sign in with your new email.");
+        setAuthMode("login");
+        setRecoveryToken(null);
+        setRecoveryStep("request");
+      }
+    } catch (error) {
+      setAuthMessage(error.message || "Could not complete the request.");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
   const openAddCategory = (kind) => {
     setCategoryForm({ name: "", kind });
     setShowCategoryModal(true);
@@ -739,6 +808,12 @@ function App() {
       onChange={setAuthForm}
       onSubmit={handleAuth}
       onModeChange={(mode) => { setAuthMode(mode); setAuthMessage(""); }}
+      recoveryForm={recoveryForm}
+      setRecoveryForm={setRecoveryForm}
+      recoveryToken={recoveryToken}
+      recoveryStep={recoveryStep}
+      onRecoverySubmit={handleRecovery}
+      onBackToLogin={() => { setAuthMode("login"); setAuthMessage(""); }}
     />
   );
 
@@ -1333,7 +1408,44 @@ function NavItem({
   );
 }
 
-function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChange }) {
+function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChange, recoveryForm, setRecoveryForm, _recoveryToken, _recoveryStep, onRecoverySubmit, onBackToLogin }) {
+  const isRecovery = ["verify", "reset", "email_change"].includes(mode);
+
+  if (isRecovery) {
+    return (
+      <div className="auth-screen">
+        <form className="auth-card" onSubmit={onRecoverySubmit}>
+          <div className="brand-icon auth-mark"><Sparkles size={20} /></div>
+          <h1>SmartSpend AI</h1>
+          {mode === "verify" && (
+            <>
+              <p>Verify your email address to complete registration.</p>
+              <button className="primary-button" type="submit" disabled={busy}>{busy ? "Verifying…" : "Verify email"}</button>
+            </>
+          )}
+          {mode === "reset" && (
+            <>
+              <p>Enter your new password.</p>
+              <label>New password<input required type="password" autoComplete="new-password" value={recoveryForm.password} onChange={(event) => setRecoveryForm({ ...recoveryForm, password: event.target.value })} minLength="12" maxLength="72" /></label>
+              <label>Confirm new password<input required type="password" autoComplete="new-password" value={recoveryForm.confirmPassword} onChange={(event) => setRecoveryForm({ ...recoveryForm, confirmPassword: event.target.value })} /></label>
+              {message && <div className="auth-message" role="alert">{message}</div>}
+              <button className="primary-button" type="submit" disabled={busy}>{busy ? "Resetting…" : "Reset password"}</button>
+            </>
+          )}
+          {mode === "email_change" && (
+            <>
+              <p>Confirm your new email address.</p>
+              <button className="primary-button" type="submit" disabled={busy}>{busy ? "Confirming…" : "Confirm email change"}</button>
+            </>
+          )}
+          <button className="auth-switch" type="button" onClick={onBackToLogin}>
+            Back to sign in
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="auth-screen">
       <form className="auth-card" onSubmit={onSubmit}>
@@ -1349,6 +1461,15 @@ function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChang
         )}
         <label>Email<input required type="email" autoComplete="email" value={form.email} onChange={(event) => onChange({ ...form, email: event.target.value })} /></label>
         <label>Password<input required type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} value={form.password} onChange={(event) => onChange({ ...form, password: event.target.value })} /></label>
+        {mode === "login" && (
+          <button className="auth-switch" type="button" onClick={() => {
+            setRecoveryForm({ email: "", password: "", confirmPassword: "" });
+            setRecoveryStep("request");
+            onModeChange("reset");
+          }}>
+            Forgot password?
+          </button>
+        )}
         {message && <div className="auth-message" role="alert">{message}</div>}
         <button className="primary-button" type="submit" disabled={busy}>{busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}</button>
         <button className="auth-switch" type="button" onClick={() => onModeChange(mode === "login" ? "register" : "login")}>
@@ -1408,7 +1529,7 @@ function DashboardPage({
           icon={<Wallet size={20} />}
           title="Money After Spending"
           value={formatMoney(totalBalance)}
-          subtitle="Your monthly income minus this month’s spending"
+          subtitle="Your monthly income minus this month's spending"
           variant="indigo"
           trend="This month"
           trendType="neutral"
@@ -1742,7 +1863,7 @@ function SpendingOverview({
       <div className="card-header simple">
         <div>
           <h2>Where Your Money Went</h2>
-          <p>Each part shows where this month’s money went</p>
+          <p>Each part shows where this month's money went</p>
         </div>
       </div>
 
@@ -2362,67 +2483,41 @@ function AIInsightsPage({
   monthlyBudget,
   budgetRemaining,
   highestCategory,
-  categoryTotals,
+  _categoryTotals,
   savingsRate,
 }) {
-  const budgetPercentage =
-    monthlyBudget > 0
-      ? (totalSpent / monthlyBudget) * 100
-      : 0;
+  const [insights, setInsights] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
-  const suggestions = [];
+  useEffect(() => {
+    let active = true;
+    fetchAIInsights({
+      total_spent: totalSpent,
+      monthly_income: monthlyIncome,
+      monthly_budget: monthlyBudget,
+      budget_remaining: budgetRemaining,
+      highest_category: highestCategory.category,
+      highest_category_amount: highestCategory.amount,
+      savings_rate: savingsRate,
+    })
+      .then((data) => {
+        if (active) setInsights(data);
+      })
+      .catch((err) => {
+        if (active) setError(err.message || "Could not load insights.");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [totalSpent, monthlyIncome, monthlyBudget, budgetRemaining, highestCategory, savingsRate]);
 
-  if (totalSpent === 0) {
-    suggestions.push("Add the money you spend to get tips based on your own numbers.");
-  } else if (monthlyBudget <= 0) {
-    suggestions.push("You have spent money this month. Set a spending limit to see how much you have left.");
-  } else if (budgetPercentage >= 80) {
-    suggestions.push(
-      "You are close to your spending limit. You can slow down to stay within it."
-    );
-  } else {
-    suggestions.push(
-      "You are still within your spending limit. Keep it up."
-    );
-  }
+  if (loading) return <div className="page"><p className="privacy-loading" role="status">Loading your tips…</p></div>;
+  if (error) return <div className="page"><div className="privacy-alert error" role="alert">{error}</div></div>;
 
-  if (highestCategory.amount > 0) {
-    suggestions.push(
-      `You spent the most on ${highestCategory.category}: ${formatMoney(
-        highestCategory.amount
-      )}.`
-    );
-  }
-
-  if (monthlyIncome <= 0) {
-    suggestions.push("Add money you received on My Spending to see how much is left after spending.");
-  } else if (savingsRate >= 20) {
-    suggestions.push(
-      `You have about ${savingsRate.toFixed(1)}% of your income left after spending. Nice work.`
-    );
-  } else {
-    suggestions.push(
-      "You have less than 20% of your income left. Look for one small way to spend less."
-    );
-  }
-
-  const secondHighest = Object.keys(categoryTotals)
-    .sort(
-      (a, b) =>
-        (categoryTotals[b] || 0) -
-        (categoryTotals[a] || 0)
-    )
-    .find(
-      (category) =>
-        category !== highestCategory.category &&
-        categoryTotals[category] > 0
-    );
-
-  if (secondHighest) {
-    suggestions.push(
-      `After ${highestCategory.category}, you spent the most on ${secondHighest}.`
-    );
-  }
+  const suggestions = insights?.suggestions || [];
+  const source = insights?.source || "rules_fallback";
 
   return (
     <div className="page">
@@ -2437,6 +2532,8 @@ function AIInsightsPage({
 
           <p>
             Friendly tips based on the numbers you entered.
+            {source === "gemini" && <span className="ai-source-badge">Powered by Gemini AI</span>}
+            {source === "rules_fallback" && <span className="ai-source-badge fallback">Using built-in tips</span>}
           </p>
         </div>
 
@@ -2779,7 +2876,6 @@ function SavingsGoalsPage({
               width: `${percentage}%`,
             }}
           />
-
         </div>
 
         <strong className="goal-large-percent">
