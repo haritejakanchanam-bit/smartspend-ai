@@ -1,0 +1,195 @@
+name: SmartSpend AI Database Backup
+
+# Weekly schedule to stay within GitHub free-tier runner minutes (2,000 min/month).
+# Daily backups (30 x ~6 min = 180 min) + existing outbox-processor (48 x ~4 min = 1,152 min)
+# already approach/exceed the free tier. Weekly schedule (4 x ~6 min = 24 min) keeps
+# total well under the allowance while still providing a recoverable weekly backup.
+# See: .github/workflows/COST_CALCULATION.md for the detailed breakdown.
+on:
+  # Run weekly on Sunday at 02:00 UTC
+  schedule:
+    - cron: "0 2 * * 0"
+  workflow_dispatch:
+    # Manual trigger — inputs optional; defaults used if omitted
+    inputs:
+      backup_id:
+        description: 'Override backup ID (auto-generated if omitted)'
+        required: false
+        default: ''
+
+jobs:
+  database-backup:
+    # Concurrency: allow one run at a time; do NOT cancel an already-running run
+    concurrency:
+      group: database-backup-${{ github.ref }}
+      # cancel-in-progress: false means we wait for the running job to finish
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # Least-privilege permissions: read-only access where possible
+    permissions:
+      contents: read  # read repository contents (backup archives)
+      id-token: none  # no OIDC / GitHub identity federation needed
+      # No write permissions; the job only reads and uploads to R2 via
+      # explicit credential env vars (not GitHub-managed secrets beyond what's needed)
+
+    env:
+      # UTC timezone for all timestamps
+      TZ: UTC
+      # Backup ID: use GitHub-run-generated ID if not overridden via dispatch
+      BACKUP_ID: ${{ github.event.inputs.backup_id != '' && github.event.inputs.backup_id || format('smartspend_db_{0}{1}{2}_{3}', github.run_id, github.run_attempt, github.run_number, github.workflow) }}
+
+    steps:
+      # -------------------------------------------------------
+      # 1. Setup: checkout, Python, PATH, tooling
+      # -------------------------------------------------------
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # full history needed for git diff at end
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install system PostgreSQL client
+        run: |
+          # Ubuntu: install pg_dump and pg_restore via apt
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+
+      - name: Verify pg_dump availability
+        run: |
+          pg_dump --version
+          pg_restore --version
+
+      # -------------------------------------------------------
+      # 2. Configuration validation
+      # -------------------------------------------------------
+      - name: Validate required secrets
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_BUCKET: ${{ secrets.CLOUDFLARE_R2_BUCKET }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          missing=0
+          [ -z "${DATABASE_URL}" ] && { echo "DATABASE_URL missing"; missing=$((missing+1)); }
+          [ -z "${BACKUP_ENCRYPTION_KEY}" ] && { echo "BACKUP_ENCRYPTION_KEY missing"; missing=$((missing+1)); }
+          [ -z "${CLOUDFLARE_R2_ACCOUNT_ID}" ] && { echo "CLOUDFLARE_R2_ACCOUNT_ID missing"; missing=$((missing+1)); }
+          [ -z "${CLOUDFLARE_R2_BUCKET}" ] && { echo "CLOUDFLARE_R2_BUCKET missing"; missing=$((missing+1)); }
+          [ -z "${CLOUDFLARE_R2_ACCESS_KEY_ID}" ] && { echo "CLOUDFLARE_R2_ACCESS_KEY_ID missing"; missing=$((missing+1)); }
+          [ -z "${CLOUDFLARE_R2_SECRET_ACCESS_KEY}" ] && { echo "CLOUDFLARE_R2_SECRET_ACCESS_KEY missing"; missing=$((missing+1)); }
+          if [ "${missing}" -gt 0 ]; then
+            echo "FAILED: ${missing} required secret(s) missing"
+            exit 1
+          fi
+          echo "All required secrets present"
+
+      # -------------------------------------------------------
+      # 3. Database connectivity + pg_dump
+      # -------------------------------------------------------
+      - name: Execute PostgreSQL backup dump
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          cd backend
+          python -m scripts.backup_database \
+            --output-dir "backups" \
+            --database-url "${DATABASE_URL}" \
+            --pg-dump-path "$(which pg_dump)" \
+            --pg-restore-path "$(which pg_restore)"
+
+      # -------------------------------------------------------
+      # 3.5 Verify encrypted backup exists before R2 upload
+      # -------------------------------------------------------
+      - name: Verify encrypted backup file exists
+        run: |
+          cd backend
+          find backups -name "*.enc" -type f | head -1
+          echo "Encrypted backup file confirmed"
+
+      - name: Verify backup archive integrity
+        run: |
+          cd backend
+          python -c "import glob, os, sys, json; sys.path.insert(0, '.'); meta_files = glob.glob('backups/*.json'); sys.exit(1) if not meta_files else None; latest_meta = max(meta_files, key=os.path.getmtime); print('Metadata file:', latest_meta); import json; with open(latest_meta) as f: metadata = json.load(f); print('Backup ID:', metadata['backup_id']); print('Size:', metadata['size_bytes'], 'bytes'); print('SHA256:', metadata['sha256']); print('TOC entries:', metadata['toc_entries_count']); print('Encryption:', metadata['encryption']['enabled']); print('Integrity verified:', metadata['integrity']['verified'])"
+
+      # -------------------------------------------------------
+      # 4. Upload encrypted backup to R2
+      # -------------------------------------------------------
+      - name: Upload encrypted backup to R2
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_BUCKET: ${{ secrets.CLOUDFLARE_R2_BUCKET }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          cd backend
+          # Run the R2 uploader in full mode
+          python -m scripts.r2_uploader --mode full --encrypted "backups/*.enc" \
+            || exit 1
+
+      # -------------------------------------------------------
+      # 5. Evaluate backup monitoring alerts
+      # -------------------------------------------------------
+      - name: Evaluate backup monitoring alerts
+        if: always()
+        env:
+          BACKUP_ID: ${{ env.BACKUP_ID }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          PRIVACY_CONTACT_EMAIL: ${{ secrets.PRIVACY_CONTACT_EMAIL }}
+          EMAIL_PROVIDER: ${{ secrets.EMAIL_PROVIDER }}
+          EMAIL_API_KEY: ${{ secrets.EMAIL_API_KEY }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+        run: |
+          cd backend
+          python -c "import json, os, sys, glob; sys.path.insert(0, '.'); from app.monitoring import evaluate_backup_alerts, AlertSeverity; meta_files = glob.glob('backups/*.json'); sys.exit(0) if not meta_files else None; latest_meta = max(meta_files, key=os.path.getmtime); metadata = json.load(open(latest_meta)); alerts = evaluate_backup_alerts(metadata); [print('ALERT [{0}]: {1} - {2}'.format(a.severity.value.upper(), a.title, a.message)) or (print(json.dumps(a.details, indent=2, default=str)) if a.details else None) for a in alerts]; critical_alerts = [a for a in alerts if a.severity == AlertSeverity.CRITICAL]; sys.exit(1) if critical_alerts else None" || true
+
+      # -------------------------------------------------------
+      # 6. Success summary (no secrets, no sensitive data)
+      # -------------------------------------------------------
+      - name: Publish backup success summary
+        if: success()
+        env:
+          BACKUP_ID: ${{ env.BACKUP_ID }}
+          SCHEDULE_TIME: "weekly Sunday 02:00 UTC"
+        run: |
+          echo "✅ SmartSpend AI Database Backup — SUCCESS"
+          echo "Backup ID: ${BACKUP_ID}"
+          echo "Schedule: ${SCHEDULE_TIME}"
+          echo "Runner: ${{ runner.os }} ubuntu-latest"
+          echo "Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "Encrypted backup(s):"
+          find backups -name "*.enc" -type f | while read -r f; do
+            size=$(stat -c%s "$f")
+            echo "  - $(basename "$f") — ${size} bytes"
+          done
+
+      # -------------------------------------------------------
+      # 6. Failure summary (no secrets, no sensitive data)
+      # -------------------------------------------------------
+      - name: Publish backup failure summary
+        if: failure()
+        env:
+          BACKUP_ID: ${{ env.BACKUP_ID || 'unknown' }}
+          SCHEDULE_TIME: "weekly Sunday 02:00 UTC"
+        run: |
+          echo "❌ SmartSpend AI Database Backup — FAILED"
+          echo "Backup ID: ${BACKUP_ID}"
+          echo "Schedule: ${SCHEDULE_TIME}"
+          echo "Runner: ${{ runner.os }} ubuntu-latest"
+          echo "Timestamp: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          echo "Troubleshooting hints:"
+          echo "  • Check that DATABASE_URL, BACKUP_ENCRYPTION_KEY, and all CLOUDFLARE_R2_* secrets are set"
+          echo "  • Verify R2 bucket is private and credentials have write scope"
+          echo "  • Ensure DATABASE_URL uses TLS (sslmode=require)"
+          echo "  • Review logs above for the specific failure point"

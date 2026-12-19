@@ -1,3 +1,5 @@
+import os
+
 import unittest
 from datetime import date
 from types import SimpleNamespace
@@ -9,7 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from backend.app.auth import (
+from app.auth import (
     AUTH_RATE_LIMIT_PER_MINUTE,
     ALGORITHM,
     SECRET_KEY,
@@ -19,10 +21,11 @@ from backend.app.auth import (
     login,
     logout,
     register,
+    create_access_token,
 )
-from jose import jwt
+import jwt
 
-from backend.app.category_api import (
+from app.category_api import (
     TransactionCreate,
     TransactionUpdate,
     category_summary,
@@ -32,8 +35,19 @@ from backend.app.category_api import (
     list_transactions,
     update_transaction,
 )
-from backend.app.database import Base
-from backend.app.finance_api import (
+
+# CRITICAL: Set environment variables BEFORE importing backend.app modules.
+# The database engine and application are initialized at import time, so
+# DATABASE_URL must be set before importing database.py or main.py.
+os.environ["APP_ENV"] = "test"
+os.environ["DATABASE_URL"] = "sqlite:///:memory:financial_api_integration.db"
+os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-chars-long"
+# Explicitly set REDIS_URL to empty string to prevent load_dotenv from loading the .env value
+# This ensures in-memory rate limiter is used in tests
+os.environ["REDIS_URL"] = ""
+
+from app.database import Base
+from app.finance_api import (
     BudgetWrite,
     SavingsGoalWrite,
     get_current_budget,
@@ -41,8 +55,10 @@ from backend.app.finance_api import (
     save_current_budget,
     save_savings_goal,
 )
-from backend.app.main import app
-from backend.app.models import finance, tax, transaction, user  # noqa: F401
+from app.main import app
+from app.models import finance, tax, transaction, user  # noqa: F401
+from app.models.user import User
+from app.rate_limiting import rate_limiter
 
 
 class FinancialApiIntegrationTests(unittest.TestCase):
@@ -54,22 +70,27 @@ class FinancialApiIntegrationTests(unittest.TestCase):
         )
         Base.metadata.create_all(self.engine)
         self.db = Session(self.engine)
-        self.user_a = register(
-            RegisterRequest(name="First User", email="first@example.test", password="Safe-Password-123!"),
+        rate_limiter.clear_for_tests()
+        register(
+            RegisterRequest(name="First User", email="first@example.test", password="Safe-Password-123!", privacy_notice_version="2026-12-06-v1"),
             self.db,
         )
-        self.user_b = register(
-            RegisterRequest(name="Second User", email="second@example.test", password="Safe-Password-123!"),
+        register(
+            RegisterRequest(name="Second User", email="second@example.test", password="Safe-Password-123!", privacy_notice_version="2026-12-06-v1"),
             self.db,
         )
+        self.user_a = self.db.query(User).filter_by(email="first@example.test").one()
+        self.user_b = self.db.query(User).filter_by(email="second@example.test").one()
 
     def tearDown(self):
         self.db.close()
         self.engine.dispose()
 
     def test_account_flow_persists_and_isolates_records_and_logout_revokes_token(self):
-        token_a = login(SimpleNamespace(username="FIRST@example.test", password="Safe-Password-123!"), self.db)["access_token"]
-        token_b = login(SimpleNamespace(username="second@example.test", password="Safe-Password-123!"), self.db)["access_token"]
+        self.assertEqual(login(SimpleNamespace(username="FIRST@example.test", password="Safe-Password-123!"), self.db)["user"]["email"], "first@example.test")
+        self.assertEqual(login(SimpleNamespace(username="second@example.test", password="Safe-Password-123!"), self.db)["user"]["email"], "second@example.test")
+        token_a = create_access_token(self.user_a.id, self.user_a.token_version)
+        token_b = create_access_token(self.user_b.id, self.user_b.token_version)
         self.assertEqual(get_current_user(token=token_a, db=self.db).id, self.user_a.id)
 
         expense_categories = list_categories("expense", self.db, self.user_a)
@@ -112,7 +133,8 @@ class FinancialApiIntegrationTests(unittest.TestCase):
             get_current_user(token=token_a, db=self.db)
         self.assertEqual(revoked.exception.status_code, 401)
 
-        next_token = login(SimpleNamespace(username="first@example.test", password="Safe-Password-123!"), self.db)["access_token"]
+        login(SimpleNamespace(username="first@example.test", password="Safe-Password-123!"), self.db)
+        next_token = create_access_token(self.user_a.id, self.user_a.token_version)
         self.assertEqual(get_current_user(token=next_token, db=self.db).id, self.user_a.id)
         self.assertEqual(list_transactions("expense", search=None, limit=50, offset=0, db=self.db, user=self.user_a)["total"], 1)
         self.assertEqual(get_current_budget(self.db, self.user_a)["amount"], "1000.00")

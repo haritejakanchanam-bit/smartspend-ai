@@ -1,3 +1,5 @@
+import os
+
 import asyncio
 from io import BytesIO
 import sys
@@ -12,12 +14,25 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
-from starlette.datastructures import Headers, UploadFile
+from starlette.datastructures import Headers
+from starlette.datastructures import UploadFile
+from starlette.requests import Request
 
-from backend.app.database import Base
-from backend.app.models.tax import GSTInvoice, TaxDeduction, TaxIncomeRecord, TaxPayment, TaxProfile
-from backend.app.models.user import User
-from backend.app.tax_api import (
+
+# CRITICAL: Set environment variables BEFORE importing backend.app modules.
+# The database engine and application are initialized at import time, so
+# DATABASE_URL must be set before importing database.py or main.py.
+os.environ["APP_ENV"] = "test"
+os.environ["DATABASE_URL"] = "sqlite:///:memory:tax_module.db"
+os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-chars-long"
+# Explicitly set REDIS_URL to empty string to prevent load_dotenv from loading the .env value
+# This ensures in-memory rate limiter is used in tests
+os.environ["REDIS_URL"] = ""
+
+from app.database import Base
+from app.models.tax import GSTInvoice, TaxDeduction, TaxIncomeRecord, TaxPayment, TaxProfile
+from app.models.user import User
+from app.tax_api import (
     GSTInvoiceWrite,
     TaxDeductionWrite,
     TaxIncomeWrite,
@@ -43,7 +58,7 @@ from backend.app.tax_api import (
     update_tax_income,
     update_tax_payment,
 )
-from backend.app.tax_calculator import calculate_tax_estimate
+from app.tax_calculator import calculate_tax_estimate
 
 
 class TaxCalculatorTests(unittest.TestCase):
@@ -79,14 +94,14 @@ class TaxCalculatorTests(unittest.TestCase):
         gain = SimpleNamespace(source="capital_gains", amount=Decimal("150000"), gain_type="ltcg_198", confirmed_taxable=True)
         result = calculate_tax_estimate(self.profile, [salary, gain], [], [])
         self.assertEqual(result["selected_breakdown"]["capital_gains_tax"], "3125.00")
-        self.assertEqual(result["selected_breakdown"]["estimated_tax"], "3250.00")
+        self.assertEqual(result["estimated_tax"], "3250.00")
 
     def test_unused_basic_exemption_is_applied_to_special_rate_gain(self):
         gain = SimpleNamespace(source="capital_gains", amount=Decimal("550000"), gain_type="ltcg_198", confirmed_taxable=True)
         result = calculate_tax_estimate(self.profile, [gain], [], [])
         self.assertEqual(result["selected_breakdown"]["capital_gains_basic_exemption_used"], "400000.00")
         self.assertEqual(result["selected_breakdown"]["capital_gains_tax"], "3125.00")
-        self.assertEqual(result["selected_breakdown"]["estimated_tax"], "3250.00")
+        self.assertEqual(result["estimated_tax"], "3250.00")
 
     def test_new_regime_rebate_does_not_erase_special_rate_capital_gains_tax(self):
         salary = SimpleNamespace(source="salary", amount=Decimal("500000"), gain_type=None, confirmed_taxable=True)
@@ -94,7 +109,7 @@ class TaxCalculatorTests(unittest.TestCase):
         result = calculate_tax_estimate(self.profile, [salary, gain], [], [])
         self.assertEqual(result["selected_breakdown"]["capital_gains_tax"], "9375.00")
         self.assertEqual(result["selected_breakdown"]["rebate"], "1250.00")
-        self.assertEqual(result["selected_breakdown"]["estimated_tax"], "9750.00")
+        self.assertEqual(result["estimated_tax"], "9750.00")
 
     def test_80c_family_deductions_share_the_150000_limit(self):
         self.profile.selected_regime = "old"
@@ -282,7 +297,19 @@ class TaxApiTests(unittest.TestCase):
             )
 
     def test_receipt_ocr_runs_off_event_loop_and_requires_review(self):
-        image_data = b"test image bytes"
+        # Valid PNG signature: \x89PNG\r\n\x1a\n followed by minimal valid PNG data
+        # This is a minimal 1x1 PNG: signature + IHDR + IDAT + IEND
+        image_data = (
+            b"\x89PNG\r\n\x1a\n"  # PNG signature
+            b"\x00\x00\x00\rIHDR"  # IHDR chunk length + type
+            b"\x00\x00\x00\x01\x00\x00\x00\x01"  # 1x1 pixels
+            b"\x08\x02\x00\x00\x00"  # bit depth, color type, compression, filter, interlace
+            b"\x90wS\xde"  # CRC
+            b"\x00\x00\x00\x0cIDAT"  # IDAT chunk
+            b"\x08\xd7c\xf8\x0f\x00\x00\x01\x01\x00\x05\x00"  # compressed data
+            b"\x00\x00\x00\x00IEND"  # IEND chunk
+            b"\xaeB`\x82"  # CRC
+        )
         upload = UploadFile(
             filename="receipt.png",
             file=BytesIO(image_data),
@@ -296,20 +323,172 @@ class TaxApiTests(unittest.TestCase):
             return "Grand Total 118.00\nCGST 9.00\nSGST 9.00"
 
         async def invoke_scan():
-            task = asyncio.create_task(scan_gst_receipt(upload, SimpleNamespace(id=1)))
+            request = Request({"type": "http", "method": "POST", "path": "/api/tax/receipt-scan", "headers": [], "client": ("127.0.0.1", 1234), "server": ("testserver", 80), "scheme": "http", "query_string": b""})
+            task = asyncio.create_task(scan_gst_receipt(request, upload, SimpleNamespace(id=1)))
             await asyncio.sleep(0)
             self.assertFalse(task.done(), "OCR must yield while it runs in the worker thread")
             return await task
 
-        image = SimpleNamespace(width=2, height=2, verify=Mock())
+        image = SimpleNamespace(width=2, height=2, format="PNG", verify=Mock())
         fake_pil = SimpleNamespace(Image=SimpleNamespace(open=Mock(return_value=image)))
         fake_pytesseract = SimpleNamespace(image_to_string=slow_ocr)
-        with patch.dict(sys.modules, {"PIL": fake_pil, "pytesseract": fake_pytesseract}):
+        with patch("app.tax_api.limit_receipt_scan") as limit_scan, patch.dict(sys.modules, {"PIL": fake_pil, "pytesseract": fake_pytesseract}):
             result = asyncio.run(invoke_scan())
+        limit_scan.assert_called_once()
 
         self.assertTrue(result["review_required"])
         self.assertEqual(result["extracted"]["cgst"], "9.00")
         self.assertIn("Check every value", result["message"])
+
+    def test_receipt_ocr_rejects_declared_type_that_does_not_match_image_bytes(self):
+        upload = UploadFile(filename="receipt.png", file=BytesIO(b"not-an-image"), headers=Headers({"content-type": "image/png"}))
+        image = SimpleNamespace(width=2, height=2, format="JPEG", verify=Mock())
+        fake_pil = SimpleNamespace(Image=SimpleNamespace(open=Mock(return_value=image)))
+        request = Request({"type": "http", "method": "POST", "path": "/api/tax/receipt-scan", "headers": [], "client": ("127.0.0.1", 1234), "server": ("testserver", 80), "scheme": "http", "query_string": b""})
+        with patch("app.tax_api.limit_receipt_scan"), patch.dict(sys.modules, {"PIL": fake_pil}):
+            with self.assertRaises(HTTPException) as result:
+                asyncio.run(scan_gst_receipt(request, upload, SimpleNamespace(id=1)))
+        self.assertEqual(result.exception.status_code, 415)
+
+    # === NEW EDGE CASE TESTS ===
+
+    def test_zero_income_returns_needs_more_information(self):
+        """Zero income should return needs_more_information status."""
+        profile = SimpleNamespace(
+            residential_status='resident', age_band='under_60', selected_regime='new',
+            income_data_complete=True,
+        )
+        result = calculate_tax_estimate(profile, [], [], [])
+        self.assertEqual(result["status"], "needs_more_information")
+        self.assertIn("Add at least one income item",
+                     " ".join(result["warnings"]))
+
+    def test_unconfirmed_income_returns_needs_more_information(self):
+        """Unconfirmed income should return needs_more_information status."""
+        profile = SimpleNamespace(
+            residential_status='resident', age_band='under_60', selected_regime='new',
+            income_data_complete=True,
+        )
+        salary = SimpleNamespace(
+            id=1, source='salary', amount=Decimal('1000000'), gain_type=None,
+            confirmed_taxable=False,
+        )
+        result = calculate_tax_estimate(profile, [salary], [], [])
+        self.assertEqual(result["status"], "needs_more_information")
+        self.assertIn("Confirm the taxable amount and category for every income item",
+                     " ".join(result["warnings"]))
+
+    def test_unconfirmed_deductions_returns_needs_more_information(self):
+        """Unconfirmed deductions should return needs_more_information status."""
+        profile = SimpleNamespace(
+            residential_status='resident', age_band='under_60', selected_regime='new',
+            income_data_complete=True,
+        )
+        salary = SimpleNamespace(
+            source='salary', amount=Decimal('1000000'), gain_type=None, confirmed_taxable=True,
+        )
+        deduction = SimpleNamespace(
+            id=1, regime='old', category='80C', eligible_amount=Decimal('50000'),
+            eligibility_confirmed=False,
+        )
+        result = calculate_tax_estimate(profile, [salary], [deduction], [])
+        self.assertEqual(result["status"], "needs_more_information")
+        self.assertIn("Confirm which deduction amounts you are eligible to claim",
+                     " ".join(result["warnings"]))
+
+    def test_resident_not_ordinary_returns_needs_more_information(self):
+        """RNR status should return needs_more_information."""
+        profile = SimpleNamespace(
+            residential_status='resident_not_ordinary', age_band='under_60',
+            selected_regime='new', income_data_complete=True,
+        )
+        salary = SimpleNamespace(
+            source='salary', amount=Decimal('1000000'), gain_type=None, confirmed_taxable=True,
+        )
+        result = calculate_tax_estimate(profile, [salary], [], [])
+        self.assertEqual(result["status"], "needs_more_information")
+        self.assertIn("foreign income and source rules",
+                     " ".join(result["warnings"]))
+
+    def test_multiple_capital_gains_warning(self):
+        """Multiple capital-gains categories should warn about one-at-a-time limitation."""
+        profile = SimpleNamespace(
+            residential_status='resident', age_band='under_60', selected_regime='new',
+            income_data_complete=True,
+        )
+        salary = SimpleNamespace(
+            source='salary', amount=Decimal('500000'), gain_type=None, confirmed_taxable=True,
+        )
+        gain_stcg = SimpleNamespace(
+            source='capital_gains', amount=Decimal('100000'), gain_type='stcg_196',
+            confirmed_taxable=True,
+        )
+        gain_ltcg = SimpleNamespace(
+            source='capital_gains', amount=Decimal('100000'), gain_type='ltcg_198',
+            confirmed_taxable=True,
+        )
+        result = calculate_tax_estimate(profile, [salary, gain_stcg, gain_ltcg], [], [])
+        self.assertIn("one capital-gains tax category",
+                     " ".join(result["warnings"]))
+
+    def test_income_above_surcharge_threshold(self):
+        """Income above 50L should warn about surcharge."""
+        profile = SimpleNamespace(
+            residential_status='resident', age_band='under_60', selected_regime='new',
+            income_data_complete=True,
+        )
+        salary = SimpleNamespace(
+            source='salary', amount=Decimal('5100000'), gain_type=None, confirmed_taxable=True,
+        )
+        result = calculate_tax_estimate(profile, [salary], [], [])
+        self.assertIn("surcharge", " ".join(result["warnings"]))
+
+    def test_new_regime_rebate_marginal_relief_boundary(self):
+        """Test rebate calculation at exactly 12L total income boundary."""
+        profile = SimpleNamespace(
+            residential_status='resident', age_band='under_60', selected_regime='new',
+            income_data_complete=True,
+        )
+        salary = SimpleNamespace(
+            source='salary', amount=Decimal('1200000'), gain_type=None, confirmed_taxable=True,
+        )
+        result = calculate_tax_estimate(profile, [salary], [], [])
+        # At exactly 12L, should use the <= 12L rebate path
+        self.assertEqual(result["status"], "estimate")
+        # Rebate should be min(base_tax, 60000)
+        self.assertIn("rebate", result["selected_breakdown"])
+
+    def test_old_regime_senior_citizen(self):
+        """Senior citizen (60-79) in old regime with appropriate slab rates."""
+        profile = SimpleNamespace(
+            residential_status='resident', age_band='60_to_79', selected_regime='old',
+            income_data_complete=True,
+        )
+        salary = SimpleNamespace(
+            source='salary', amount=Decimal('400000'), gain_type=None, confirmed_taxable=True,
+        )
+        result = calculate_tax_estimate(profile, [salary], [], [])
+        self.assertEqual(result["status"], "estimate")
+        # Senior slabs: 3L exemption, then 5% on 3-5L, 20% on 5-10L
+        # 4L salary, std deduction 50k -> taxable 3.5L
+        # 3L exempt, remaining 500k * 5% = 2500
+        self.assertIn("estimated_tax", result)
+
+    def test_old_regime_super_senior_citizen(self):
+        """Super senior (80+) in old regime with appropriate slab rates."""
+        profile = SimpleNamespace(
+            residential_status='resident', age_band='80_plus', selected_regime='old',
+            income_data_complete=True,
+        )
+        salary = SimpleNamespace(
+            source='salary', amount=Decimal('600000'), gain_type=None, confirmed_taxable=True,
+        )
+        result = calculate_tax_estimate(profile, [salary], [], [])
+        self.assertEqual(result["status"], "estimate")
+        # Super senior slabs: 5L exemption, then 20% on 5-10L
+        # 6L salary, std deduction 50k -> taxable 5.5L
+        # 5L exempt, remaining 500k * 20% = 10000
+        self.assertIn("estimated_tax", result)
 
 
 if __name__ == "__main__":

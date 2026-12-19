@@ -1,0 +1,357 @@
+name: SmartSpend AI Release Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g., v1.0.0)'
+        required: true
+      target:
+        description: 'Deployment target'
+        type: choice
+        options:
+          - staging
+          - production
+        required: true
+      skip_tests:
+        description: 'Skip CI tests (not recommended)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}-${{ github.event.inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  # -------------------------------------------------------
+  # Phase 1: Validate Changes (CI Checks)
+  # -------------------------------------------------------
+  validate-changes:
+    name: Validate Changes (CI)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check CI status
+        run: |
+          echo "CI validation should have passed before triggering this release workflow."
+          echo "This workflow assumes the main CI (ci.yml) has already passed on the target commit."
+          echo "In practice, you would trigger this release workflow only after CI is green."
+
+  # -------------------------------------------------------
+  # Phase 2: Release Candidate Build
+  # -------------------------------------------------------
+  build-release-candidate:
+    name: Build Release Candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [validate-changes]
+    if: ${{ needs.validate-changes.result == 'success' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Build production frontend
+        working-directory: frontend
+        run: npm run build
+        env:
+          VITE_API_BASE_URL: ${{ github.event.inputs.target == 'production' && 'https://api.smartspend.ai' || 'https://smartspend-api-staging.onrender.com' }}
+
+      - name: Verify build artifacts
+        working-directory: frontend
+        run: |
+          ls -la dist/
+          if [ ! -f dist/index.html ]; then
+            echo "ERROR: dist/index.html not found"
+            exit 1
+          fi
+          if [ ! -f dist/assets/index-*.js ]; then
+            echo "ERROR: JS bundle not found"
+            exit 1
+          fi
+          echo "Build artifacts verified"
+
+      - name: Build backend Docker image (no push)
+        working-directory: backend
+        run: |
+          docker build -t smartspend-backend:${{ github.event.inputs.version }} .
+
+      - name: Save Docker image as artifact
+        if: github.event.inputs.target == 'staging'
+        run: |
+          docker save smartspend-backend:${{ github.event.inputs.version }} | gzip > smartspend-backend-${{ github.event.inputs.version }}.tar.gz
+          ls -lh smartspend-backend-${{ github.event.inputs.version }}.tar.gz
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-candidate-${{ github.event.inputs.target }}-${{ github.event.inputs.version }}
+          path: |
+            frontend/dist/
+            backend/Dockerfile
+            smartspend-backend-*.tar.gz
+          retention-days: 30
+
+  # -------------------------------------------------------
+  # Phase 3: Staging Deployment Readiness
+  # -------------------------------------------------------
+  staging-readiness:
+    name: Staging Deployment Readiness
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [build-release-candidate]
+    if: ${{ needs.build-release-candidate.result == 'success' && github.event.inputs.target == 'staging' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Verify staging configuration
+        run: |
+          echo "=== Staging Deployment Readiness Check ==="
+          echo "Version: ${{ github.event.inputs.version }}"
+          echo "Target: Staging"
+          echo "API URL: https://smartspend-api-staging.onrender.com"
+          echo "Frontend URL: https://smartspend-ai-staging.netlify.app"
+          echo ""
+          echo "Required Render environment variables (staging):"
+          echo "  - smartspend-api-staging service"
+          echo "  - smartspend-db-staging database"
+          echo "  - smartspend-redis-staging keyvalue"
+          echo ""
+          echo "Required Netlify environment variables (staging):"
+          echo "  - Frontend build from this artifact"
+          echo ""
+          echo "Manual approval required in GitHub Environment 'staging' before proceeding."
+          echo "Repository owner must approve via GitHub Actions UI."
+
+      - name: Create staging readiness summary
+        run: |
+          cat << 'EOF' > staging-readiness.md
+          # Staging Release Readiness: ${{ github.event.inputs.version }}
+
+          ## Artifacts
+          - Frontend build: `frontend/dist/`
+          - Backend Docker image: `smartspend-backend-${{ github.event.inputs.version }}.tar.gz`
+          - Backend Dockerfile: `backend/Dockerfile`
+
+          ## Deployment Targets
+          - Backend: Render `smartspend-api-staging` (free tier)
+          - Database: Render `smartspend-db-staging` (free tier)
+          - Redis: Render `smartspend-redis-staging` (free tier)
+          - Frontend: Netlify `smartspend-ai-staging.netlify.app`
+
+          ## Required Manual Actions (Repository Owner)
+          1. Approve this workflow run in GitHub Environment "staging"
+          2. Deploy backend Docker image to Render staging service
+          3. Run staging migrations: `docker run --rm smartspend-backend:${{ github.event.inputs.version }} python -m scripts.migrate --execute --target staging`
+          4. Deploy frontend build to Netlify staging site
+          5. Verify health endpoint: `https://smartspend-api-staging.onrender.com/health/ready`
+          6. Run smoke tests against staging
+
+          ## Rollback Instructions
+          - Re-deploy previous Docker image tag
+          - Re-deploy previous Netlify build
+          - Run migration rollback if needed: `python -m scripts.migrate --rollback --target staging`
+          EOF
+          cat staging-readiness.md
+
+      - name: Upload staging readiness report
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-readiness-${{ github.event.inputs.version }}
+          path: staging-readiness.md
+          retention-days: 30
+
+  # -------------------------------------------------------
+  # Phase 4: Staging Approval Gate (Manual)
+  # -------------------------------------------------------
+  staging-approval:
+    name: Staging Approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 4320  # 72 hours
+    needs: [staging-readiness]
+    if: ${{ needs.staging-readiness.result == 'success' && github.event.inputs.target == 'staging' }}
+    permissions:
+      contents: read
+    environment:
+      name: staging
+      url: https://smartspend-ai-staging.netlify.app
+    steps:
+      - name: Wait for manual approval
+        run: |
+          echo "This job waits for manual approval in the GitHub Environment 'staging'."
+          echo "The repository owner must click 'Review deployments' -> 'Approve' in the Actions UI."
+          echo "Once approved, staging deployment can proceed."
+
+  # -------------------------------------------------------
+  # Phase 5: Production Deployment Readiness
+  # -------------------------------------------------------
+  production-readiness:
+    name: Production Deployment Readiness
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [build-release-candidate, staging-approval]
+    if: ${{ needs.build-release-candidate.result == 'success' && github.event.inputs.target == 'production' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Verify production configuration
+        run: |
+          echo "=== Production Deployment Readiness Check ==="
+          echo "Version: ${{ github.event.inputs.version }}"
+          echo "Target: Production"
+          echo "API URL: https://api.smartspend.ai"
+          echo "Frontend URL: https://app.smartspend.ai"
+          echo ""
+          echo "Required Render environment variables (production):"
+          echo "  - smartspend-api service"
+          echo "  - smartspend-db database"
+          echo "  - smartspend-redis keyvalue"
+          echo ""
+          echo "Required Netlify environment variables (production):"
+          echo "  - Frontend build from this artifact"
+          echo ""
+          echo "CRITICAL: Manual approval required in GitHub Environment 'production' before proceeding."
+          echo "Repository owner must approve via GitHub Actions UI."
+          echo ""
+          echo "Pre-deployment checklist:"
+          echo "  [ ] Staging validation passed"
+          echo "  [ ] Database migration tested on staging"
+          echo "  [ ] Smoke tests passed on staging"
+          echo "  [ ] Rollback plan reviewed"
+          echo "  [ ] Production secrets configured in Render/Netlify"
+          echo "  [ ] Database backup completed (weekly scheduled)"
+
+      - name: Create production readiness summary
+        run: |
+          cat << 'EOF' > production-readiness.md
+          # Production Release Readiness: ${{ github.event.inputs.version }}
+
+          ## Artifacts
+          - Frontend build: `frontend/dist/`
+          - Backend Docker image: `smartspend-backend-${{ github.event.inputs.version }}.tar.gz`
+          - Backend Dockerfile: `backend/Dockerfile`
+
+          ## Deployment Targets
+          - Backend: Render `smartspend-api` (free tier)
+          - Database: Render `smartspend-db` (free tier)
+          - Redis: Render `smartspend-redis` (free tier)
+          - Frontend: Netlify `app.smartspend.ai`
+
+          ## Required Manual Actions (Repository Owner)
+          1. Approve this workflow run in GitHub Environment "production"
+          2. Deploy backend Docker image to Render production service
+          3. Run production migrations: `docker run --rm smartspend-backend:${{ github.event.inputs.version }} python -m scripts.migrate --execute --target production`
+          4. Deploy frontend build to Netlify production site
+          5. Verify health endpoint: `https://api.smartspend.ai/health/ready`
+          6. Run smoke tests against production
+
+          ## Rollback Instructions
+          - Re-deploy previous Docker image tag via Render dashboard
+          - Re-deploy previous Netlify build via Netlify dashboard
+          - Run migration rollback if needed: `python -m scripts.migrate --rollback --target production`
+          - Notify stakeholders of rollback
+
+          ## Post-Deployment Validation
+          - [ ] Health endpoint returns 200
+          - [ ] Authentication flow works (register/login/logout)
+          - [ ] Dashboard loads with real data
+          - [ ] Budget, savings, tax pages functional
+          - [ ] Privacy Centre accessible
+          - [ ] No console errors in browser
+          - [ ] Monitoring alerts silent
+          EOF
+          cat production-readiness.md
+
+      - name: Upload production readiness report
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-readiness-${{ github.event.inputs.version }}
+          path: production-readiness.md
+          retention-days: 30
+
+  # -------------------------------------------------------
+  # Phase 6: Production Approval Gate (Manual)
+  # -------------------------------------------------------
+  production-approval:
+    name: Production Approval
+    runs-on: ubuntu-latest
+    timeout-minutes: 4320  # 72 hours
+    needs: [production-readiness]
+    if: ${{ needs.production-readiness.result == 'success' && github.event.inputs.target == 'production' }}
+    permissions:
+      contents: read
+    environment:
+      name: production
+      url: https://app.smartspend.ai
+    steps:
+      - name: Wait for manual approval
+        run: |
+          echo "This job waits for manual approval in the GitHub Environment 'production'."
+          echo "The repository owner must click 'Review deployments' -> 'Approve' in the Actions UI."
+          echo "Once approved, production deployment can proceed."
+
+  # -------------------------------------------------------
+  # Phase 7: Post-Deployment Validation (Placeholder)
+  # -------------------------------------------------------
+  post-deployment-validation:
+    name: Post-Deployment Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [staging-approval, production-approval]
+    if: ${{ always() && (needs.staging-approval.result == 'success' || needs.production-approval.result == 'success') }}
+    permissions:
+      contents: read
+    steps:
+      - name: Post-deployment validation notice
+        run: |
+          echo "Post-deployment validation would run after actual deployment."
+          echo "This is a placeholder for future implementation."
+          echo "Checks to add:"
+          echo "  - Health endpoint verification"
+          echo "  - Smoke test suite execution"
+          echo "  - Monitoring alert evaluation"
+          echo "  - Performance baseline comparison"

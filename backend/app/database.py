@@ -9,7 +9,9 @@ from dotenv import load_dotenv
 # LOAD ENVIRONMENT VARIABLES
 # ============================================================
 
-load_dotenv()
+# Load .env but don't override already-set environment variables
+# This allows tests to set their own values before importing this module
+load_dotenv(override=False)
 
 
 # ============================================================
@@ -41,9 +43,13 @@ def build_database_url(raw_url: str, app_env: str = "development"):
     if url.drivername in {"postgres", "postgresql"}:
         url = url.set(drivername="postgresql+psycopg2")
 
-    if app_env.strip().lower() == "production" and url.get_backend_name() == "postgresql":
+    if app_env.strip().lower() in {"production", "staging"} and url.get_backend_name() != "postgresql":
+        raise RuntimeError("Staging and production DATABASE_URL must use PostgreSQL")
+    if app_env.strip().lower() in {"production", "staging"} and url.get_backend_name() == "postgresql":
         sslmode = url.query.get("sslmode")
-        if sslmode == "disable":
+        host = (url.host or "").lower()
+        # Allow sslmode=disable only for local test databases (CI, local dev)
+        if sslmode == "disable" and host not in {"localhost", "127.0.0.1", "::1"}:
             raise RuntimeError("Production PostgreSQL connections must use TLS")
         if sslmode is None:
             url = url.set(query={**dict(url.query), "sslmode": "require"})
@@ -55,11 +61,29 @@ connect_args = {}
 if database_url.get_backend_name() == "postgresql" and database_url.get_driver_name() == "psycopg2":
     connect_args["connect_timeout"] = int(os.getenv("DB_CONNECT_TIMEOUT_SECONDS", "5"))
 
-engine = create_engine(
-    database_url,
-    pool_pre_ping=True,
-    connect_args=connect_args,
-)
+# Connection pool settings optimized for Supabase free tier (transaction pooler on port 6543)
+# Supabase free tier has a 60-connection limit; keep pool small to avoid exhaustion
+# Only apply pool settings for PostgreSQL; SQLite uses default pool
+if database_url.get_backend_name() == "postgresql" and database_url.get_driver_name() == "psycopg2":
+    pool_size = int(os.getenv("DB_POOL_SIZE", "2"))
+    max_overflow = int(os.getenv("DB_MAX_OVERFLOW", "3"))
+    pool_timeout = int(os.getenv("DB_POOL_TIMEOUT", "10"))
+    pool_recycle = int(os.getenv("DB_POOL_RECYCLE", "1800"))  # 30 minutes, below Supabase idle timeout
+    engine = create_engine(
+        database_url,
+        pool_pre_ping=True,
+        pool_size=pool_size,
+        max_overflow=max_overflow,
+        pool_timeout=pool_timeout,
+        pool_recycle=pool_recycle,
+        connect_args=connect_args,
+    )
+else:
+    engine = create_engine(
+        database_url,
+        pool_pre_ping=True,
+        connect_args=connect_args,
+    )
 
 
 # ============================================================

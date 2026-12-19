@@ -1,0 +1,120 @@
+
+# Separate staging API service.
+# Use api-staging.smartspend.ai for the API and
+# app-staging.smartspend.ai for the staging frontend.
+# Never connect staging to the production database.
+
+services:
+  - type: web
+    name: smartspend-api-staging
+    runtime: docker
+    plan: free
+    region: singapore
+    autoDeployTrigger: off
+
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+
+    healthCheckPath: /health/ready
+
+    envVars:
+      - key: APP_ENV
+        value: staging
+
+      - key: DATABASE_URL
+        fromDatabase:
+          name: smartspend-db-staging
+          property: connectionString
+
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: smartspend-redis-staging
+          property: connectionString
+
+      - key: FRONTEND_ORIGINS
+        value: "https://smartspend-ai-staging.netlify.app"
+
+      - key: JWT_SECRET_KEY
+        generateValue: true
+
+      - key: PRIVACY_CONTACT_EMAIL
+        sync: false
+
+      - key: FRONTEND_PUBLIC_URL
+        sync: false
+
+      - key: EMAIL_PROVIDER
+        sync: false
+
+      - key: EMAIL_SENDER
+        sync: false
+
+      - key: SMTP_HOST
+        sync: false
+
+      - key: SMTP_PORT
+        value: "587"
+
+      - key: SMTP_USERNAME
+        sync: false
+
+      - key: SMTP_PASSWORD
+        sync: false
+
+      - key: OUTBOX_ENCRYPTION_KEY
+        generateValue: true
+
+      - key: MFA_ENCRYPTION_KEY
+        generateValue: true
+
+      - key: JWT_ACCESS_TOKEN_MINUTES
+        value: "60"
+
+      - key: AUTH_COOKIE_SAMESITE
+        value: "lax"
+
+      - key: ALLOW_LEGACY_BEARER_AUTH
+        value: "false"
+
+      - key: AUTH_RATE_LIMIT_PER_MINUTE
+        value: "10"
+
+      - key: AUTH_ACCOUNT_RATE_LIMIT_PER_MINUTE
+        value: "5"
+
+      - key: AUTH_SIGNUP_ACCOUNT_RATE_LIMIT_PER_HOUR
+        value: "5"
+
+      - key: AUTH_RECOVERY_RATE_LIMIT_PER_HOUR
+        value: "5"
+
+      - key: PRIVACY_RATE_LIMIT_PER_HOUR
+        value: "10"
+
+      - key: DB_CONNECT_TIMEOUT_SECONDS
+        value: "5"
+
+      - key: RETENTION_AUTH_TOKENS_DAYS
+        sync: false
+
+      - key: RETENTION_DELIVERED_OUTBOX_DAYS
+        sync: false
+
+  - type: keyvalue
+    name: smartspend-redis-staging
+    plan: free
+    region: singapore
+    ipAllowList: []
+
+databases:
+  - name: smartspend-db-staging
+    plan: free
+    region: singapore
+
+# RENDER FREE TIER NOTES:
+# - Web services sleep after inactivity.
+# - Free PostgreSQL has limited availability and backup features.
+# - Free Key Value is non-persistent.
+# - Use synthetic test data only.
+# - Never point DATABASE_URL at production.

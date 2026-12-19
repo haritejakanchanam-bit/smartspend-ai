@@ -45,6 +45,12 @@ import {
    Complete frontend application
 ========================================================= */
 
+// Module-level snapshot initialized once at load time
+const _baseTimeSnapshot = (() => {
+  const now = new Date();
+  return { baseMonth: now.getMonth(), baseYear: now.getFullYear() };
+})();
+
 const CATEGORIES = [
   "Food",
   "Travel",
@@ -99,8 +105,9 @@ function getMonthKey(date = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
-function getDateInputValue(date = new Date()) {
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+function getDateInputValue(date) {
+  const d = date instanceof Date ? date : new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function App() {
@@ -110,16 +117,12 @@ function App() {
 
   const [activePage, setActivePage] = useState("Dashboard");
   const [notice, setNotice] = useState(null);
-  const [token, setToken] = useState(() => {
-    localStorage.removeItem("smartspend_token");
-    return sessionStorage.getItem("smartspend_token");
-  });
   const [authUser, setAuthUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [authMode, setAuthMode] = useState("login");
-  const [authForm, setAuthForm] = useState({ name: "", email: "", password: "" });
+  const [authForm, setAuthForm] = useState({ name: "", email: "", password: "", privacyAgreed: false });
   const [expenses, setExpenses] = useState([]);
   const [incomeTransactions, setIncomeTransactions] = useState([]);
   const [expenseCategories, setExpenseCategories] = useState([]);
@@ -166,64 +169,128 @@ function App() {
     saved: String(savingsGoal.saved),
   });
 
-  const refreshTransactions = useCallback(async (activeToken = token) => {
-    if (!activeToken) return;
+  const refreshTransactions = useCallback(async () => {
     const fetchAll = async (kind) => {
-      const first = await apiRequest(`/transactions?kind=${kind}&limit=100&offset=0`, { token: activeToken });
-      const pages = await Promise.all(Array.from({ length: Math.ceil(Math.max(first.total - first.items.length, 0) / 100) }, (_, index) => apiRequest(`/transactions?kind=${kind}&limit=100&offset=${(index + 1) * 100}`, { token: activeToken })));
+      const first = await apiRequest(
+        `/transactions?kind=${kind}&limit=100&offset=0`
+      );
+      const pageCount = Math.ceil(
+        Math.max(Number(first.total || 0) - first.items.length, 0) / 100
+      );
+      const pages = await Promise.all(
+        Array.from({ length: pageCount }, (_, index) =>
+          apiRequest(
+            `/transactions?kind=${kind}&limit=100&offset=${(index + 1) * 100}`
+          )
+        )
+      );
       return [...first.items, ...pages.flatMap((page) => page.items)];
     };
-    const [expenseItems, incomeItems] = await Promise.all([fetchAll("expense"), fetchAll("income")]);
+
+    const [expenseItems, incomeItems] = await Promise.all([
+      fetchAll("expense"),
+      fetchAll("income"),
+    ]);
+
     const normalize = (item) => ({
       ...item,
       category: item.category_name,
       date: item.transaction_date || item.created_at,
       description: item.description || "",
     });
+
     setExpenses(expenseItems.map(normalize));
     setIncomeTransactions(incomeItems.map(normalize));
-  }, [token]);
+  }, []);
 
+  // Restore the signed-in user from the HttpOnly session cookie.
   useEffect(() => {
-    if (!token) {
-      setAuthReady(true);
+    let active = true;
+
+    apiRequest("/auth/me")
+      .then((user) => {
+        if (active) setAuthUser(user);
+      })
+      .catch(() => {
+        if (active) setAuthUser(null);
+      })
+      .finally(() => {
+        if (active) Promise.resolve().then(() => setAuthReady(true));
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Load the user's data whenever a session is established.
+  const userDataMountedRef = React.useRef(false);
+  useEffect(() => {
+    if (!authUser) {
+      setExpenses([]);
+      setIncomeTransactions([]);
+      setExpenseCategories([]);
+      setIncomeCategories([]);
       return undefined;
     }
+
     let active = true;
-    setAuthReady(false);
-    Promise.all([
-      apiRequest("/auth/me", { token }),
-      apiRequest("/categories?kind=expense", { token }),
-      apiRequest("/categories?kind=income", { token }),
-      apiRequest("/budgets/current", { token }),
-      apiRequest("/savings-goal", { token }),
-    ]).then(async ([me, expensesResult, incomesResult, budgetResult, goalResult]) => {
-      if (!active) return;
-      setAuthUser(me);
-      setExpenseCategories(expensesResult);
-      setIncomeCategories(incomesResult);
-      const budget = Number(budgetResult.amount || 0);
-      setMonthlyBudget(budget);
-      setBudgetValue(String(budget));
-      const savedGoal = goalResult.goal;
-      const goal = savedGoal
-        ? { name: savedGoal.name, target: Number(savedGoal.target), saved: Number(savedGoal.saved) }
-        : DEFAULT_SAVINGS_GOAL;
-      setSavingsGoal(goal);
-      setGoalForm({ name: goal.name, target: String(goal.target), saved: String(goal.saved) });
-      await refreshTransactions(token);
-      if (!active) return;
-      setAuthReady(true);
-    }).catch(() => {
-      if (!active) return;
-      sessionStorage.removeItem("smartspend_token");
-      setToken(null);
-      setAuthUser(null);
-      setAuthReady(true);
-      setAuthMessage("Please sign in again to load your saved money activity.");
-    });
-    return () => { active = false; };
-  }, [token, refreshTransactions]);
+    userDataMountedRef.current = true;
+
+    const loadUserData = async () => {
+      try {
+        const [expensesResult, incomesResult, budgetResult, goalResult] =
+          await Promise.all([
+            apiRequest("/categories?kind=expense"),
+            apiRequest("/categories?kind=income"),
+            apiRequest("/budgets/current"),
+            apiRequest("/savings-goal"),
+          ]);
+
+        if (!active) return;
+
+        setExpenseCategories(expensesResult);
+        setIncomeCategories(incomesResult);
+
+        const budget = Number(budgetResult.amount || 0);
+        setMonthlyBudget(budget);
+        setBudgetValue(String(budget));
+
+        const savedGoal = goalResult.goal;
+        const goal = savedGoal
+          ? {
+              name: savedGoal.name,
+              target: Number(savedGoal.target),
+              saved: Number(savedGoal.saved),
+            }
+          : DEFAULT_SAVINGS_GOAL;
+
+        setSavingsGoal(goal);
+        setGoalForm({
+          name: goal.name,
+          target: String(goal.target),
+          saved: String(goal.saved),
+        });
+
+        await refreshTransactions();
+      } catch (error) {
+        if (active) {
+          setAuthMessage(
+            error.message || "Could not load your saved money activity."
+          );
+          setAuthUser(null);
+        }
+      } finally {
+        if (active) setAuthReady(true);
+      }
+    };
+
+    loadUserData();
+
+    return () => {
+      active = false;
+    };
+  }, [authUser, refreshTransactions]);
 
   const currentMonthIncomeEntries = useMemo(() => {
     const month = getMonthKey();
@@ -394,11 +461,11 @@ function App() {
       };
       if (editingExpense) {
         await apiRequest(`/transactions/${transactionKind}/${editingExpense.id}`, {
-          method: "PATCH", token, body: JSON.stringify(body),
+          method: "PATCH", body: JSON.stringify(body),
         });
       } else {
         await apiRequest("/transactions", {
-          method: "POST", token, body: JSON.stringify({ ...body, kind: transactionKind }),
+          method: "POST", body: JSON.stringify({ ...body, kind: transactionKind }),
         });
       }
       await Promise.all([refreshTransactions(), selectedCategory ? openCategory(selectedCategory) : Promise.resolve()]);
@@ -418,7 +485,7 @@ function App() {
 
     if (!confirmed) return;
 
-    apiRequest(`/transactions/${kind}/${id}`, { method: "DELETE", token })
+    apiRequest(`/transactions/${kind}/${id}`, { method: "DELETE" })
       .then(async () => {
         await Promise.all([refreshTransactions(), selectedCategory ? openCategory(selectedCategory) : Promise.resolve()]);
         showNotice(kind === "income" ? "Income entry deleted." : "Spending entry deleted.");
@@ -432,7 +499,7 @@ function App() {
     try {
       const now = new Date();
       const summaryParams = new URLSearchParams({ start_date: getDateInputValue(new Date(now.getFullYear(), now.getMonth(), 1)), end_date: getDateInputValue(now) });
-      const summary = await apiRequest(`/categories/${category.id}/summary?${summaryParams}`, { token });
+      const summary = await apiRequest(`/categories/${category.id}/summary?${summaryParams}`, {});
       setCategorySummary(summary);
       setCategoryFilter("month");
       setCategorySearch("");
@@ -443,7 +510,7 @@ function App() {
         query.set("start_date", getDateInputValue(new Date(now.getFullYear(), now.getMonth(), 1)));
         query.set("end_date", getDateInputValue(now));
       }
-      const result = await apiRequest(`/transactions?${query}`, { token });
+      const result = await apiRequest(`/transactions?${query}`, {});
       setCategoryTransactions(result.items);
       setCategoryTotalCount(result.total);
     } catch (error) {
@@ -463,8 +530,6 @@ function App() {
         await apiRegister(authForm.name.trim(), authForm.email.trim(), authForm.password);
       }
       const result = await apiLogin(authForm.email.trim(), authForm.password);
-      sessionStorage.setItem("smartspend_token", result.access_token);
-      setToken(result.access_token);
       setAuthUser(result.user);
     } catch (error) {
       setAuthMessage(error.message || "Could not sign in. Check your details and try again.");
@@ -487,10 +552,10 @@ function App() {
     setCategorySaving(true);
     try {
       await apiRequest("/categories", {
-        method: "POST", token,
+        method: "POST",
         body: JSON.stringify({ name: categoryForm.name.trim(), kind: categoryForm.kind, icon_key: categoryForm.kind === "income" ? "HandCoins" : "Package", description: "" }),
       });
-      const categories = await apiRequest(`/categories?kind=${categoryForm.kind}`, { token });
+      const categories = await apiRequest(`/categories?kind=${categoryForm.kind}`, {});
       if (categoryForm.kind === "income") setIncomeCategories(categories);
       else setExpenseCategories(categories);
       setShowCategoryModal(false);
@@ -525,7 +590,6 @@ function App() {
     try {
       const saved = await apiRequest("/budgets/current", {
         method: "PUT",
-        token,
         body: JSON.stringify({ amount: value.toFixed(2) }),
       });
       setMonthlyBudget(Number(saved.amount));
@@ -583,7 +647,6 @@ function App() {
     try {
       const result = await apiRequest("/savings-goal", {
         method: "PUT",
-        token,
         body: JSON.stringify({ name: goalForm.name.trim(), target: target.toFixed(2), saved: saved.toFixed(2) }),
       });
       const goal = result.goal;
@@ -602,9 +665,7 @@ function App() {
   ========================================================= */
 
   const logout = () => {
-    apiRequest("/auth/logout", { method: "POST", token }).catch(() => {});
-    sessionStorage.removeItem("smartspend_token");
-    setToken(null);
+    apiRequest("/auth/logout", { method: "POST" }).catch(() => {});
     setAuthUser(null);
     setExpenses([]);
     setIncomeTransactions([]);
@@ -648,7 +709,7 @@ function App() {
     if (search.trim()) query.set("search", search.trim());
     try {
       setCategoryBusy(true);
-      const result = await apiRequest(`/transactions?${query}`, { token });
+      const result = await apiRequest(`/transactions?${query}`, {});
       setCategoryTransactions(result.items);
       setCategoryTotalCount(result.total);
       setCategoryPage(page);
@@ -669,7 +730,7 @@ function App() {
       : ({ Expenses: "My Spending", Analytics: "Charts & Totals", "AI Insights": "Helpful Tips", Budget: "Spending Limit", "Savings Goals": "Savings Goal", Tax: "Tax Management" }[activePage] || activePage);
 
   if (!authReady) return <div className="auth-screen"><div className="auth-card">Loading your saved money activity…</div></div>;
-  if (!token || !authUser) return (
+  if (!authUser) return (
     <AuthScreen
       mode={authMode}
       form={authForm}
@@ -937,7 +998,7 @@ function App() {
           />
         )}
 
-        {activePage === "Tax" && <TaxPage token={token} />}
+        {activePage === "Tax" && <TaxPage />}
 
         {/* ===================================================
             SETTINGS
@@ -1279,7 +1340,13 @@ function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChang
         <div className="brand-icon auth-mark"><Sparkles size={20} /></div>
         <h1>SmartSpend AI</h1>
         <p>Sign in to see your saved spending and income.</p>
-        {mode === "register" && <label>Your name<input required autoComplete="name" value={form.name} onChange={(event) => onChange({ ...form, name: event.target.value })} /></label>}
+        {mode === "register" && (
+          <>
+            <p className="signup-privacy-notice">Privacy notice before signup: By creating an account, you agree to our <a href="/privacy.html" target="_blank" rel="noopener noreferrer">Privacy Policy</a>.</p>
+            <label>Your name<input required autoComplete="name" value={form.name} onChange={(event) => onChange({ ...form, name: event.target.value })} /></label>
+            <label className="privacy-toggle"><input type="checkbox" required checked={form.privacyAgreed || false} onChange={(event) => onChange({ ...form, privacyAgreed: event.target.checked })} /><span>I agree to the Privacy Policy</span></label>
+          </>
+        )}
         <label>Email<input required type="email" autoComplete="email" value={form.email} onChange={(event) => onChange({ ...form, email: event.target.value })} /></label>
         <label>Password<input required type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} value={form.password} onChange={(event) => onChange({ ...form, password: event.target.value })} /></label>
         {message && <div className="auth-message" role="alert">{message}</div>}
@@ -1316,6 +1383,10 @@ function DashboardPage({
   usingSavedIncomeSetting,
 }) {
   const transactionCount = expenses.length;
+  const currentMonthLabel = React.useMemo(() => {
+    const { baseMonth, baseYear } = _baseTimeSnapshot;
+    return new Date(baseYear, baseMonth, 1).toLocaleString("en-IN", { month: "long", year: "numeric" });
+  }, []);
 
   return (
     <div className="page">
@@ -1326,7 +1397,7 @@ function DashboardPage({
           <h2>Good afternoon, {userName || "there"} <span aria-hidden="true">✦</span></h2>
           <p>A clear view of your money this month.</p>
         </div>
-        <div className="period-chip"><Calendar size={15} /> {new Date().toLocaleString("en-IN", { month: "long", year: "numeric" })}</div>
+        <div className="period-chip"><Calendar size={15} /> {currentMonthLabel}</div>
       </div>
 
       {/* STATS */}
@@ -1949,13 +2020,13 @@ function CategoryDetail({ category, summary, transactions, totalCount, period, s
 ========================================================= */
 
 function AnalyticsPage({ expenses }) {
-  const months = useMemo(() => {
-    const now = new Date();
+  const { baseMonth, baseYear } = _baseTimeSnapshot;
+  const months = React.useMemo(() => {
     return Array.from({ length: 8 }, (_, index) => {
-      const date = new Date(now.getFullYear(), now.getMonth() - 7 + index, 1);
+      const date = new Date(baseYear, baseMonth - 7 + index, 1);
       return { key: getMonthKey(date), label: date.toLocaleString("en-IN", { month: "short" }), fullLabel: date.toLocaleString("en-IN", { month: "short", year: "numeric" }) };
     });
-  }, []);
+  }, [baseMonth, baseYear]);
 
   const categories = useMemo(() => [...new Set([...CATEGORIES, ...expenses.map((expense) => expense.category).filter(Boolean)])], [expenses]);
 

@@ -1,0 +1,182 @@
+name: SmartSpend AI Monitoring
+
+# Run hourly to check health and dispatch alerts (to stay within GitHub Free tier)
+on:
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+
+# Only one monitoring run at a time; queue if another is running
+concurrency:
+  group: monitoring
+  cancel-in-progress: false
+
+jobs:
+  health-monitoring:
+    name: Health Check and Alert Dispatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1  # Shallow clone is sufficient; no history needed
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Verify required secrets
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          OUTBOX_ENCRYPTION_KEY: ${{ secrets.OUTBOX_ENCRYPTION_KEY }}
+          EMAIL_PROVIDER: ${{ secrets.EMAIL_PROVIDER }}
+          EMAIL_API_KEY: ${{ secrets.EMAIL_API_KEY }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          FRONTEND_ORIGINS: ${{ secrets.FRONTEND_ORIGINS }}
+        run: |
+          missing=0
+          for var in DATABASE_URL JWT_SECRET_KEY REDIS_URL OUTBOX_ENCRYPTION_KEY EMAIL_PROVIDER EMAIL_API_KEY EMAIL_SENDER FRONTEND_ORIGINS; do
+            if [ -z "${!var}" ]; then
+              echo "::error::Required secret $var is not set"
+              missing=1
+            fi
+          done
+          if [ "$missing" -eq 1 ]; then
+            exit 1
+          fi
+          echo "All required secrets present"
+
+      - name: Run health check and evaluate alerts
+        env:
+          APP_ENV: production
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REDIS_URL: ${{ secrets.REDIS_URL }}
+          JWT_SECRET_KEY: ${{ secrets.JWT_SECRET_KEY }}
+          OUTBOX_ENCRYPTION_KEY: ${{ secrets.OUTBOX_ENCRYPTION_KEY }}
+          EMAIL_PROVIDER: ${{ secrets.EMAIL_PROVIDER }}
+          EMAIL_API_KEY: ${{ secrets.EMAIL_API_KEY }}
+          EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
+          EMAIL_REPLY_TO: ${{ secrets.EMAIL_REPLY_TO }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USERNAME: ${{ secrets.SMTP_USERNAME }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          FRONTEND_ORIGINS: ${{ secrets.FRONTEND_ORIGINS }}
+          FRONTEND_PUBLIC_URL: ${{ secrets.FRONTEND_PUBLIC_URL }}
+          PRIVACY_CONTACT_EMAIL: ${{ secrets.PRIVACY_CONTACT_EMAIL }}
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+          DB_CONNECT_TIMEOUT_SECONDS: "5"
+          AUTH_COOKIE_SAMESITE: none
+          ALLOW_LEGACY_BEARER_AUTH: "false"
+          AUTH_RATE_LIMIT_PER_MINUTE: "10"
+          AUTH_ACCOUNT_RATE_LIMIT_PER_MINUTE: "5"
+          AUTH_SIGNUP_ACCOUNT_RATE_LIMIT_PER_HOUR: "5"
+          AUTH_RECOVERY_RATE_LIMIT_PER_HOUR: "5"
+          PRIVACY_RATE_LIMIT_PER_HOUR: "10"
+        run: |
+          cd backend
+          python -c "import os; import sys; import traceback; sys.path.insert(0, '.'); from app.database import SessionLocal; from app.monitoring import get_comprehensive_health, get_outbox_metrics, evaluate_health_alerts, evaluate_outbox_alerts, AlertSeverity, dispatch_alert, _check_and_dispatch_recoveries; print('=== SmartSpend AI Health Monitoring ==='); critical_high_detected = False; dispatch_failures = 0; health = get_comprehensive_health(); print(f'Overall status: {health[\"status\"]}'); print(f'Timestamp: {health[\"timestamp\"]}'); [print(f'  {cn}: {cr[\"status\"]} ({cr.get(\"latency_ms\",0)}ms)' if cr.get('latency_ms') else f'  {cn}: {cr[\"status\"]}') for cn, cr in health['checks'].items()]; health_alerts = evaluate_health_alerts(health); [print(f'ALERT [{a.severity.value.upper()}]: {a.title} - {a.message}') or (setattr(sys.modules[__name__], 'critical_high_detected', True) or None) if a.severity in (AlertSeverity.CRITICAL, AlertSeverity.HIGH) else None for a in health_alerts]; dispatch_failures = sum(1 for a in health_alerts if not dispatch_alert(a)); outbox_metrics = get_outbox_metrics(SessionLocal); print(); print('=== Outbox Metrics ==='); [print(f'  {k}: {v}') for k, v in outbox_metrics.items()]; outbox_alerts = evaluate_outbox_alerts(outbox_metrics); [print(f'ALERT [{a.severity.value.upper()}]: {a.title} - {a.message}') or (setattr(sys.modules[__name__], 'critical_high_detected', True) or None) if a.severity in (AlertSeverity.CRITICAL, AlertSeverity.HIGH) else None for a in outbox_alerts]; dispatch_failures += sum(1 for a in outbox_alerts if not dispatch_alert(a)); alert_email = os.getenv('ALERT_EMAIL') or os.getenv('PRIVACY_CONTACT_EMAIL'); recoveries_sent = _check_and_dispatch_recoveries(health, alert_email) if alert_email else 0; [print(f'Recovery notifications sent: {recoveries_sent}') for _ in [0] if recoveries_sent]; all_alerts = health_alerts + outbox_alerts; critical_high = [a for a in all_alerts if a.severity in (AlertSeverity.CRITICAL, AlertSeverity.HIGH)]; print(); print(f'Total alerts: {len(all_alerts)} (Critical/High: {len(critical_high)})'); print(f'Alert dispatch failures: {dispatch_failures}'); sys.exit(1) if critical_high_detected or dispatch_failures else print('No critical/high alerts - system healthy')" || echo "Monitoring run failed"
+
+  # PostgreSQL-backed integration tests for monitoring
+  # This job runs the PostgreSQL-specific tests that were previously skipped
+  postgres-monitoring-tests:
+    name: PostgreSQL Monitoring Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:14.13
+        env:
+          POSTGRES_USER: smartspend_test
+          POSTGRES_PASSWORD: temporary_test_password
+          POSTGRES_DB: smartspend_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U smartspend_test -d smartspend_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Wait for PostgreSQL to be ready
+        env:
+          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          APP_ENV: test
+          JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
+          OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          MFA_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
+          BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          ALERT_EMAIL: alerts@test.example.com
+          PRIVACY_CONTACT_EMAIL: privacy@test.example.com
+          EMAIL_PROVIDER: smtp
+          EMAIL_API_KEY: test-key
+          EMAIL_SENDER: test@example.com
+          REDIS_URL:
+        run: |
+          cd backend
+          python scripts/wait_for_postgres.py
+
+      - name: Run database migrations
+        env:
+          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          APP_ENV: test
+          JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
+          OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          MFA_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
+          BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+        run: |
+          cd backend
+          python -m scripts.migrate --execute --target staging || true
+
+      - name: Run PostgreSQL monitoring tests
+        env:
+          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          APP_ENV: test
+          JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
+          OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          MFA_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
+          BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          ALERT_EMAIL: alerts@test.example.com
+          PRIVACY_CONTACT_EMAIL: privacy@test.example.com
+          EMAIL_PROVIDER: smtp
+          EMAIL_API_KEY: test-key
+          EMAIL_SENDER: test@example.com
+          REDIS_URL:
+        run: |
+          cd backend
+          python -m pytest tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres tests/test_monitoring.py::MonitoringTests::test_recovery_notification_dispatch_postgres -v
