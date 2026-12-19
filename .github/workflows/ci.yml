@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 env:
   # Prevent accidental use of production credentials
@@ -20,6 +21,8 @@ jobs:
     name: Backend Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     services:
       postgres:
         image: postgres:14
@@ -121,6 +124,8 @@ jobs:
     name: Frontend Tests & Lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -152,6 +157,8 @@ jobs:
     name: Playwright E2E Tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
     needs: [backend-tests, frontend-tests]
     services:
       postgres:
@@ -255,6 +262,8 @@ jobs:
       - name: Build frontend
         working-directory: frontend
         run: npm run build
+        env:
+          VITE_API_BASE_URL: http://localhost:8000
 
       - name: Serve frontend preview
         working-directory: frontend
@@ -285,7 +294,10 @@ jobs:
   security-scans:
     name: Security Scans
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -294,6 +306,8 @@ jobs:
 
       - name: Install Gitleaks
         uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install actionlint
         run: |
@@ -303,10 +317,120 @@ jobs:
       - name: Run actionlint
         run: actionlint -color
 
+      - name: Set up Node for npm audit
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: npm audit (JavaScript dependencies)
+        working-directory: frontend
+        run: npm audit --audit-level=high
+
+  docker-validation:
+    name: Docker Build Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [backend-tests, frontend-tests]
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Build backend Docker image
+        working-directory: backend
+        run: |
+          docker build -t smartspend-backend:test .
+
+      - name: Docker image smoke test
+        working-directory: backend
+        run: |
+          docker run --rm -d --name smoke-test -p 8000:8000 \
+            -e APP_ENV=test \
+            -e DATABASE_URL=postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test \
+            -e JWT_SECRET_KEY=test-secret-key-at-least-32-characters-long \
+            -e REDIS_URL=redis://localhost:6379/0 \
+            smartspend-backend:test
+          sleep 10
+          curl -f http://localhost:8000/health/ready || (docker logs smoke-test && exit 1)
+          docker stop smoke-test
+
+  migration-validation:
+    name: Migration Validation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [backend-tests]
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_DB: smartspend_test
+          POSTGRES_USER: smartspend_test
+          POSTGRES_PASSWORD: temporary_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U smartspend_test -d smartspend_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Configure environment
+        working-directory: backend
+        run: |
+          cat > .env <<'ENVEOF'
+          APP_ENV=test
+          DATABASE_URL=postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          JWT_SECRET_KEY=test-secret-key-at-least-32-characters-long
+          OUTBOX_ENCRYPTION_KEY=ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          MFA_ENCRYPTION_KEY=ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          BACKUP_ENCRYPTION_KEY=ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
+          ENVEOF
+
+      - name: Validate migration ordering and checksums
+        working-directory: backend
+        run: |
+          python -m scripts.migrate --validate --target staging
+
+      - name: Run migration dry-run
+        working-directory: backend
+        run: |
+          python -m scripts.migrate --dry-run --target staging
+
+      - name: Test bootstrap safety
+        working-directory: backend
+        run: |
+          python -m scripts.ci_init_database
+          python -m pytest tests/test_empty_database_bootstrap.py -v
+
   summary:
     name: CI Summary
     runs-on: ubuntu-latest
-    needs: [backend-tests, frontend-tests, playwright-tests, security-scans]
+    needs: [backend-tests, frontend-tests, playwright-tests, security-scans, docker-validation, migration-validation]
     if: always()
     steps:
       - name: Check all jobs passed
@@ -325,6 +449,14 @@ jobs:
           fi
           if [[ "${{ needs.security-scans.result }}" != "success" ]]; then
             echo "Security scans failed"
+            exit 1
+          fi
+          if [[ "${{ needs.docker-validation.result }}" != "success" ]]; then
+            echo "Docker validation failed"
+            exit 1
+          fi
+          if [[ "${{ needs.migration-validation.result }}" != "success" ]]; then
+            echo "Migration validation failed"
             exit 1
           fi
           echo "All CI jobs passed"
