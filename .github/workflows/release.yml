@@ -103,7 +103,9 @@ jobs:
             echo "ERROR: dist/index.html not found"
             exit 1
           fi
-          if [ ! -f dist/assets/index-*.js ]; then
+          shopt -s nullglob
+          bundles=(dist/assets/index-*.js)
+          if (( ${#bundles[@]} == 0 )); then
             echo "ERROR: JS bundle not found"
             exit 1
           fi

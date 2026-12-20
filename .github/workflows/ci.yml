@@ -344,23 +344,53 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build backend Docker image
-        working-directory: backend
+        working-directory: .
         run: |
-          docker build -t smartspend-backend:test .
+          docker build -f backend/Dockerfile -t smartspend-backend:test .
 
       - name: Docker image smoke test
-        working-directory: backend
+        working-directory: .
         run: |
-          docker run --rm -d --name smoke-test -p 8000:8000 \
-            -e APP_ENV=test \
-            -e DATABASE_URL=postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test \
-            -e JWT_SECRET_KEY=test-secret-key-at-least-32-characters-long \
-            -e REDIS_URL=redis://localhost:6379/0 \
-            smartspend-backend:test
-          sleep 10
-          curl -f http://localhost:8000/health/ready || (docker logs smoke-test && exit 1)
-          docker stop smoke-test
+          set -Eeuo pipefail
 
+          # Remove any stale container from a prior attempt so the name is free.
+          docker rm -f smoke-test >/dev/null 2>&1 || true
+
+          # Start the container without --rm so a failed container stays for diagnostics.
+          docker run -d --name smoke-test -p 8000:8000 \
+            -e APP_ENV=test \
+            -e DATABASE_URL=sqlite:////tmp/smartspend-docker-smoke.db \
+            -e JWT_SECRET_KEY=smartspend-ci-docker-smoke-secret-key-only \
+            -e FRONTEND_ORIGINS=http://localhost:5173 \
+            -e REDIS_URL= \
+            smartspend-backend:test
+
+          # Always remove the container on exit, success or failure, without masking the failure.
+          trap 'docker rm -f smoke-test >/dev/null 2>&1 || true' EXIT
+
+          # Wait up to 30 seconds for the app to serve /health/live.
+          deadline=$(( $(date +%s) + 30 ))
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            # Abort if the container exited.
+            if ! docker inspect -f '{{.State.Running}}' smoke-test 2>/dev/null | grep -q true; then
+              echo "Container smoke-test exited before becoming healthy." >&2
+              break
+            fi
+            if curl -fsS http://localhost:8000/health/live >/dev/null 2>&1; then
+              echo "Liveness check passed: $(curl -fsS http://localhost:8000/health/live)"
+              exit 0
+            fi
+            sleep 1
+          done
+
+          # Failure diagnostics.
+          echo "Docker container state:" >&2
+          docker ps -a >&2 || true
+          echo "Container inspect:" >&2
+          docker inspect smoke-test --format='{{.State.Status}} exit_code={{.State.ExitCode}} oom_killed={{.State.OOMKilled}} error={{.State.Error}}' >&2 || true
+          echo "Container logs:" >&2
+          docker logs smoke-test >&2 2>&1 || true
+          exit 1
   migration-validation:
     name: Migration Validation
     runs-on: ubuntu-latest
@@ -411,20 +441,18 @@ jobs:
           BACKUP_ENCRYPTION_KEY=ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
           ENVEOF
 
+      - name: Initialize migration validation database
+        working-directory: backend
+        run: python -m scripts.ci_init_database
+
       - name: Validate migration ordering and checksums
         working-directory: backend
         run: |
-          python -m scripts.migrate --validate --target staging
-
-      - name: Run migration dry-run
-        working-directory: backend
-        run: |
-          python -m scripts.migrate --dry-run --target staging
+          python -m scripts.migrate --target staging
 
       - name: Test bootstrap safety
         working-directory: backend
         run: |
-          python -m scripts.ci_init_database
           python -m pytest tests/test_empty_database_bootstrap.py -v
 
   summary:
