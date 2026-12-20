@@ -366,10 +366,7 @@ jobs:
             smartspend-backend:test
 
           # Always remove the container on exit, success or failure, without masking the failure.
-          cleanup() {
-            docker rm -f smoke-test >/dev/null 2>&1 || true
-          }
-          trap cleanup EXIT
+          trap 'docker rm -f smoke-test >/dev/null 2>&1 || true' EXIT
 
           # Wait up to 30 seconds for the app to serve /health/live.
           deadline=$(( $(date +%s) + 30 ))
