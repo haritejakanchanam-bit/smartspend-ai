@@ -70,13 +70,65 @@ test.describe("SmartSpend AI Real Browser E2E", () => {
 
     // 6. Logout User A (open mobile drawer if needed)
     const logoutBtn = page.locator("button.logout-button");
+    const menuBtn = page.locator("button.menu-toggle, button[aria-label*='menu' i]").first();
+    // If the logout button is not visible, open the mobile sidebar first
     if (!(await logoutBtn.isVisible())) {
-      const menuBtn = page.locator("button.menu-toggle, button[aria-label*='menu' i]").first();
       if (await menuBtn.isVisible().catch(() => false)) {
         await menuBtn.click();
+        const sidebar = page.locator(".sidebar.mobile-open");
+        await expect(sidebar).toBeVisible({ timeout: 10_000 });
+        await expect
+          .poll(
+            async () => {
+              return await sidebar.evaluate((el) => {
+                const transform = window.getComputedStyle(el).transform;
+                if (transform === "none") return true;
+                const matrix = new DOMMatrix(transform);
+                return Math.abs(matrix.m41) < 1; // translateX(0) reached
+              });
+            },
+            { message: "Sidebar computed transform to reach open state (translateX(0))", timeout: 10_000 }
+          )
+          .toBe(true);
+
+        await page.screenshot({ path: "mobile-sidebar-open.png" });
       }
+    } else {
+      // Logout button is visible but may be outside viewport; ensure sidebar is open
+      if (!(await menuBtn.isVisible().catch(() => false))) {
+        // No menu button available; try to scroll and click directly
+        await logoutBtn.scrollIntoViewIfNeeded();
+        await logoutBtn.click();
+        await expect(page.getByRole("button", { name: /^Sign in$/i })).toBeVisible({ timeout: 10_000 });
+        return;
+      }
+      // Sidebar may be closed even though button is visible; open it to reposition
+      await menuBtn.click();
+      const sidebar = page.locator(".sidebar.mobile-open");
+      await expect(sidebar).toBeVisible({ timeout: 10_000 });
+      await expect
+        .poll(
+          async () => {
+            return await sidebar.evaluate((el) => {
+              const transform = window.getComputedStyle(el).transform;
+              if (transform === "none") return true;
+              const matrix = new DOMMatrix(transform);
+              return Math.abs(matrix.m41) < 1; // translateX(0) reached
+            });
+          },
+          { message: "Sidebar computed transform to reach open state (translateX(0))", timeout: 10_000 }
+        )
+        .toBe(true);
+      await page.screenshot({ path: "mobile-sidebar-open.png" });
     }
-    await logoutBtn.click({ force: true });
+    // Scroll logout button into view if it is outside the viewport
+    if (!(await logoutBtn.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return rect.top >= 0 && rect.bottom <= window.innerHeight && rect.left >= 0 && rect.right <= window.innerWidth;
+    }))) {
+      await logoutBtn.scrollIntoViewIfNeeded();
+    }
+    await logoutBtn.click();
     await expect(page.getByRole("button", { name: /^Sign in$/i })).toBeVisible({ timeout: 10_000 });
 
     // Ignore expected initial unauthenticated 401 console noise if any; assert no pageerror/unexpected errors
