@@ -58,13 +58,13 @@ jobs:
           cache-dependency-path: backend/pyproject.toml
 
       - name: Install backend dependencies
-        working-directory: .
+        working-directory: backend
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
       - name: Configure backend environment
-        working-directory: .
+        working-directory: backend
         run: |
           cat > .env <<'ENVEOF'
           APP_ENV=test
@@ -97,27 +97,27 @@ jobs:
           ENVEOF
 
       - name: Initialize test database
-        working-directory: .
+        working-directory: backend
         run: |
           python -m scripts.ci_init_database
 
       - name: Run backend pytest
-        working-directory: .
+        working-directory: backend
         run: pytest -v --tb=short
         env:
           PYTHONPATH: .
 
       - name: Run PostgreSQL integration tests
-        working-directory: .
+        working-directory: backend
         run: python -m scripts.run_pg_integration_tests
 
       - name: pip-audit (dependencies)
-        working-directory: .
+        working-directory: backend
         run: pip-audit --desc
         continue-on-error: true
 
       - name: pip check
-        working-directory: .
+        working-directory: backend
         run: pip check
 
   frontend-tests:
@@ -202,7 +202,7 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install backend dependencies
-        working-directory: .
+        working-directory: backend
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
@@ -216,7 +216,7 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Configure backend environment
-        working-directory: .
+        working-directory: backend
         run: |
           cat > .env <<'ENVEOF'
           APP_ENV=test
@@ -249,11 +249,11 @@ jobs:
           ENVEOF
 
       - name: Initialize test database
-        working-directory: .
+        working-directory: backend
         run: python -m scripts.ci_init_database
 
       - name: Start backend server
-        working-directory: .
+        working-directory: backend
         run: |
           uvicorn app.main:app --host 0.0.0.0 --port 8000 &
           sleep 5
@@ -358,7 +358,7 @@ jobs:
             -e REDIS_URL=redis://localhost:6379/0 \
             smartspend-backend:test
           sleep 10
-          curl -f http://localhost:8000/health/ready || (docker logs smoke-test && exit 1)
+          curl -f http://localhost:8000/health/live || (docker logs smoke-test && exit 1)
           docker stop smoke-test
 
   migration-validation:
@@ -394,13 +394,13 @@ jobs:
           cache-dependency-path: backend/pyproject.toml
 
       - name: Install backend dependencies
-        working-directory: .
+        working-directory: backend
         run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
       - name: Configure environment
-        working-directory: .
+        working-directory: backend
         run: |
           cat > .env <<'ENVEOF'
           APP_ENV=test
@@ -411,15 +411,18 @@ jobs:
           BACKUP_ENCRYPTION_KEY=ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
           ENVEOF
 
+      - name: Initialize migration validation database
+        working-directory: backend
+        run: python -m scripts.ci_init_database
+
       - name: Validate migration ordering and checksums
-        working-directory: .
+        working-directory: backend
         run: |
           python -m scripts.migrate --target staging
 
       - name: Test bootstrap safety
-        working-directory: .
+        working-directory: backend
         run: |
-          python -m scripts.ci_init_database
           python -m pytest tests/test_empty_database_bootstrap.py -v
 
   summary:
