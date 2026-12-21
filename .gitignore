@@ -71,3 +71,10 @@ NIGHTLY.lock
 
 # Docker override (local dev only)
 /docker-compose.override.yml
+
+# Local-only backup and cookie artifacts
+/cookies.txt
+**/*backup*.dump
+**/*backup*.enc
+/backups/
+*.db-journal
