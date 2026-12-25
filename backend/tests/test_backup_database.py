@@ -503,6 +503,39 @@ class TestEncryptionMandatory:
                                 assert len(enc_files) == 1, "Exactly one encrypted file should exist"
                                 assert metadata["encryption"]["enabled"] is True
                                 assert metadata["format"] == "AES-256-GCM encrypted"
+                                # Encrypted file integrity metadata
+                                assert "encrypted_sha256" in metadata, "encrypted_sha256 missing from metadata"
+                                assert "encrypted_size_bytes" in metadata, "encrypted_size_bytes missing from metadata"
+                                assert len(metadata["encrypted_sha256"]) == 64, "encrypted_sha256 should be 64 hex chars"
+                                assert metadata["encrypted_size_bytes"] > 0, "encrypted_size_bytes should be positive"
+
+    def test_encrypted_sha256_matches_actual_file(self, tmp_path):
+        """The encrypted_sha256 in metadata must match the actual .enc file SHA-256."""
+        output_dir = tmp_path / "backups"
+        import hashlib
+
+        with mock.patch("scripts.backup_database.find_tool", return_value="/usr/bin/pg_dump"):
+            with mock.patch("scripts.backup_database.check_tool_version", return_value="pg_dump 15.1"):
+                with mock.patch("scripts.backup_database.verify_database_connectivity", return_value="PostgreSQL 15.1"):
+                    with mock.patch("scripts.backup_database.execute_pg_dump") as mock_exec:
+                        mock_exec.side_effect = lambda *args, **kwargs: args[2].write_bytes(b"x" * 1000)
+                        with mock.patch("scripts.backup_database.verify_backup_archive", return_value={
+                            "size_bytes": 1000,
+                            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                            "toc_entries_count": 10,
+                        }):
+                            with mock.patch("scripts.backup_database.get_encryption_key", return_value=b"x" * 32):
+                                dump_path, meta_path, metadata = create_backup(
+                                    output_dir,
+                                    database_url="postgresql://u:p@h:5432/db",
+                                    skip_connectivity_check=False,
+                                    skip_restore_verification=False,
+                                )
+                                enc_file = list(output_dir.glob("*.enc"))[0]
+                                actual_sha256 = hashlib.sha256(enc_file.read_bytes()).hexdigest()
+                                assert metadata["encrypted_sha256"] == actual_sha256, \
+                                    f"Metadata SHA-256 {metadata['encrypted_sha256']} != actual {actual_sha256}"
+                                assert metadata["encrypted_size_bytes"] == enc_file.stat().st_size
 
 
 if __name__ == "__main__":

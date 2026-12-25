@@ -84,10 +84,10 @@ def main() -> int:
     })
 
     test_classes = [
-        "tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres",
-        "tests/test_monitoring.py::MonitoringTests::test_recovery_notification_dispatch_postgres",
-        "tests/test_monitoring.py::MonitoringTests::test_redis_unavailable_fallback_to_postgres",
-        "tests/test_monitoring.py::MonitoringTests::test_postgres_unavailable_fallback_to_inmemory",
+        "backend/tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres",
+        "backend/tests/test_monitoring.py::MonitoringTests::test_recovery_notification_dispatch_postgres",
+        "backend/tests/test_monitoring.py::MonitoringTests::test_redis_unavailable_fallback_to_postgres",
+        "backend/tests/test_monitoring.py::MonitoringTests::test_postgres_unavailable_fallback_to_inmemory",
     ]
 
     cmd = [

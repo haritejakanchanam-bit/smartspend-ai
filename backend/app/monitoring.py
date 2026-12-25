@@ -9,6 +9,7 @@ Provides:
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import logging
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import datetime as dt
 from enum import Enum
+from pathlib import Path
 from typing import Any, Optional
 
 import redis
@@ -790,20 +792,198 @@ def get_outbox_metrics(db_factory) -> dict[str, Any]:
     return _get_outbox_metrics(db_factory)
 
 
-def check_backup_staleness(r2_config: Optional[dict] = None, max_age_hours: int = 192) -> dict[str, Any]:
+def check_backup_staleness(r2_config: Optional[dict] = None, max_age_hours: int = 192, backup_dir: Optional[str] = None) -> dict[str, Any]:
     """Check if the latest backup is stale (older than max_age_hours).
 
-    If r2_config provided, queries R2. Otherwise returns placeholder.
+    If r2_config is provided, queries Cloudflare R2 for the most recent
+    encrypted backup object and compares its last-modified timestamp.
+    If r2_config is not provided but backup_dir is given, checks local
+    encrypted backup files (.enc) for the most recent modification time.
+    If neither is available, returns a not_configured status (no
+    network call or file system access is attempted).
+
+    Returns dict with status, last_backup_age_hours, max_age_hours,
+    is_stale, and a note. Live R2 verification requires valid credentials.
     """
-    # This would require boto3 and R2 access
-    # For now, return a placeholder that indicates the check is not implemented
+    if r2_config is not None:
+        try:
+            import boto3
+            from botocore.config import Config
+        except ImportError:
+            return {
+                "status": "not_configured",
+                "last_backup_age_hours": None,
+                "max_age_hours": max_age_hours,
+                "is_stale": None,
+                "note": "boto3 not installed; R2 backup staleness cannot be checked",
+            }
+
+        try:
+            config = Config(
+                retries={"max_attempts": 1},
+                signature_version="s3v4",
+            )
+            s3 = boto3.client(
+                "s3",
+                endpoint_url=r2_config["endpoint"],
+                aws_access_key_id=r2_config.get("access_key_id", ""),
+                aws_secret_access_key=r2_config.get("secret_access_key", ""),
+                config=config,
+            )
+
+            # List objects in the backups prefix, sorted by last-modified
+            paginator = s3.get_paginator("list_objects_v2")
+            latest = None
+            for page in paginator.paginate(Bucket=r2_config["bucket"], Prefix="backups/"):
+                for obj in page.get("Contents", []):
+                    if latest is None or obj["LastModified"] > latest["LastModified"]:
+                        latest = obj
+
+            if latest is None:
+                return {
+                    "status": "no_backups_found",
+                    "last_backup_age_hours": None,
+                    "max_age_hours": max_age_hours,
+                    "is_stale": True,
+                    "note": "No backup objects found in R2 bucket",
+                    "latest_object": None,
+                }
+
+            age_delta = datetime.now(timezone.utc) - latest["LastModified"]
+            age_hours = age_delta.total_seconds() / 3600
+            is_stale = age_hours > max_age_hours
+
+            return {
+                "status": "checked",
+                "last_backup_age_hours": round(age_hours, 2),
+                "max_age_hours": max_age_hours,
+                "is_stale": is_stale,
+                "note": None,
+                "latest_object": latest["Key"],
+            }
+        except Exception as exc:
+            logger.warning("R2 backup staleness check failed: %s", exc)
+            return {
+                "status": "error",
+                "last_backup_age_hours": None,
+                "max_age_hours": max_age_hours,
+                "is_stale": None,
+                "note": f"R2 check failed: {type(exc).__name__}",
+            }
+
+    # No R2 config: try local backup directory
+    if backup_dir:
+        backup_path = Path(backup_dir)
+        if not backup_path.exists():
+            return {
+                "status": "not_configured",
+                "last_backup_age_hours": None,
+                "max_age_hours": max_age_hours,
+                "is_stale": None,
+                "note": f"Backup directory does not exist: {backup_dir}",
+            }
+
+        # Look for encrypted backup files (.enc)
+        enc_files = list(backup_path.glob("*.enc"))
+        if not enc_files:
+            return {
+                "status": "no_backups_found",
+                "last_backup_age_hours": None,
+                "max_age_hours": max_age_hours,
+                "is_stale": True,
+                "note": "No encrypted backup files found in local directory",
+                "latest_object": None,
+            }
+
+        # Find the most recently modified file
+        latest_file = max(enc_files, key=lambda p: p.stat().st_mtime)
+        latest_mtime = datetime.fromtimestamp(latest_file.stat().st_mtime, tz=timezone.utc)
+        age_delta = datetime.now(timezone.utc) - latest_mtime
+        age_hours = age_delta.total_seconds() / 3600
+        is_stale = age_hours > max_age_hours
+
+        return {
+            "status": "checked",
+            "last_backup_age_hours": round(age_hours, 2),
+            "max_age_hours": max_age_hours,
+            "is_stale": is_stale,
+            "note": None,
+            "latest_object": latest_file.name,
+            "latest_path": str(latest_file),
+        }
+
     return {
-        "status": "not_implemented",
+        "status": "not_configured",
         "last_backup_age_hours": None,
         "max_age_hours": max_age_hours,
         "is_stale": None,
-        "note": "Requires R2 credentials and boto3",
+        "note": "Neither R2 credentials nor backup directory provided; backup staleness cannot be checked",
     }
+
+    try:
+        import boto3
+        from botocore.config import Config
+    except ImportError:
+        return {
+            "status": "not_configured",
+            "last_backup_age_hours": None,
+            "max_age_hours": max_age_hours,
+            "is_stale": None,
+            "note": "boto3 not installed; R2 backup staleness cannot be checked",
+        }
+
+    try:
+        config = Config(
+            retries={"max_attempts": 1},
+            signature_version="s3v4",
+        )
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=r2_config["endpoint"],
+            aws_access_key_id=r2_config.get("access_key_id", ""),
+            aws_secret_access_key=r2_config.get("secret_access_key", ""),
+            config=config,
+        )
+
+        # List objects in the backups prefix, sorted by last-modified
+        paginator = s3.get_paginator("list_objects_v2")
+        latest = None
+        for page in paginator.paginate(Bucket=r2_config["bucket"], Prefix="backups/"):
+            for obj in page.get("Contents", []):
+                if latest is None or obj["LastModified"] > latest["LastModified"]:
+                    latest = obj
+
+        if latest is None:
+            return {
+                "status": "no_backups_found",
+                "last_backup_age_hours": None,
+                "max_age_hours": max_age_hours,
+                "is_stale": True,
+                "note": "No backup objects found in R2 bucket",
+                "latest_object": None,
+            }
+
+        age_delta = datetime.now(timezone.utc) - latest["LastModified"]
+        age_hours = age_delta.total_seconds() / 3600
+        is_stale = age_hours > max_age_hours
+
+        return {
+            "status": "checked",
+            "last_backup_age_hours": round(age_hours, 2),
+            "max_age_hours": max_age_hours,
+            "is_stale": is_stale,
+            "note": None,
+            "latest_object": latest["Key"],
+        }
+    except Exception as exc:
+        logger.warning("R2 backup staleness check failed: %s", exc)
+        return {
+            "status": "error",
+            "last_backup_age_hours": None,
+            "max_age_hours": max_age_hours,
+            "is_stale": None,
+            "note": f"R2 check failed: {type(exc).__name__}",
+        }
 
 
 # --- Alert Rules ---

@@ -78,6 +78,9 @@ PREAUTH_COOKIE_NAME = "__Host-smartspend_preauth" if COOKIE_SECURE else "smartsp
 CSRF_HEADER_NAME = "X-CSRF-Token"
 CSRF_TOKEN_TTL_SECONDS = 15 * 60
 PREAUTH_COOKIE_TTL_SECONDS = 60 * 60
+# Legacy bearer auth: disabled by default in staging/production, enabled by default otherwise.
+# Browser clients should always use cookie-based auth (ALLOW_LEGACY_BEARER_AUTH=false).
+# Non-browser clients can explicitly opt in via the env var.
 legacy_bearer_default = "false" if COOKIE_SECURE else "true"
 legacy_bearer_raw = os.getenv("ALLOW_LEGACY_BEARER_AUTH", legacy_bearer_default).strip().lower()
 if legacy_bearer_raw not in {"true", "false"}:
@@ -412,9 +415,17 @@ def login(
         if response is not None:
             set_session_cookie(response, token)
             response.delete_cookie(PREAUTH_COOKIE_NAME, path="/", secure=COOKIE_SECURE, httponly=True, samesite=COOKIE_SAMESITE)
-        return {
-            "access_token": token,
-            "token_type": "bearer",
+
+        # Browser clients (with credentials + Origin) receive JWT only in HttpOnly cookie.
+        # Legacy non-browser clients (ALLOW_LEGACY_BEARER_AUTH) still receive access_token in JSON.
+        from .main import ALLOWED_ORIGINS
+
+        is_browser_client = (
+            request is not None
+            and request.headers.get("Origin") in ALLOWED_ORIGINS
+        )
+
+        response_body = {
             "user": {
                 "id": user.id,
                 "name": user.name,
@@ -424,6 +435,13 @@ def login(
                 "mfa_enabled": bool(user.mfa_enabled),
             },
         }
+
+        # Only include access_token for legacy bearer clients (not browser sessions)
+        if not is_browser_client or ALLOW_LEGACY_BEARER_AUTH:
+            response_body["access_token"] = token
+            response_body["token_type"] = "bearer"
+
+        return response_body
 
     if not user_data:
         log_security_event("auth.login.failed", outcome="failure", ip_address=ip_addr)
@@ -477,9 +495,17 @@ def login(
     if response is not None:
         set_session_cookie(response, token)
         response.delete_cookie(PREAUTH_COOKIE_NAME, path="/", secure=COOKIE_SECURE, httponly=True, samesite=COOKIE_SAMESITE)
-    return {
-        "access_token": token,
-        "token_type": "bearer",
+
+    # Browser clients (with credentials + Origin) receive JWT only in HttpOnly cookie.
+    # Legacy non-browser clients (ALLOW_LEGACY_BEARER_AUTH) still receive access_token in JSON.
+    from .main import ALLOWED_ORIGINS
+
+    is_browser_client = (
+        request is not None
+        and request.headers.get("Origin") in ALLOWED_ORIGINS
+    )
+
+    response_body = {
         "user": {
             "id": user.id,
             "name": user.name,
@@ -489,6 +515,13 @@ def login(
             "mfa_enabled": bool(user.mfa_enabled),
         },
     }
+
+    # Only include access_token for legacy bearer clients (not browser sessions)
+    if not is_browser_client or ALLOW_LEGACY_BEARER_AUTH:
+        response_body["access_token"] = token
+        response_body["token_type"] = "bearer"
+
+    return response_body
 
 
 # ============================================================

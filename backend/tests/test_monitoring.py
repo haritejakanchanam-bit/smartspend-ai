@@ -17,13 +17,17 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
+
+from app.monitoring import check_backup_staleness
 
 # CRITICAL: Set environment variables BEFORE importing backend.app modules.
 # The database engine and application are initialized at import time, so
@@ -941,6 +945,76 @@ class MonitoringTests(unittest.TestCase):
                 self.assertIn("Redis Unhealthy", call_args.kwargs["subject"])
                 self.assertIn("Condition resolved - alert cleared", call_args.kwargs["body"])
                 self.assertIn("automated monitoring recovery notification", call_args.kwargs["body"])
+
+
+    # ============================================================
+    # Local Backup Staleness Checks
+    # ============================================================
+
+    def test_check_backup_staleness_not_configured_no_args(self):
+        """Without R2 config or backup dir, returns not_configured."""
+        result = check_backup_staleness()
+        self.assertEqual(result["status"], "not_configured")
+        self.assertIsNone(result["is_stale"])
+        self.assertIn("Neither R2 credentials nor backup directory", result["note"])
+
+    def test_check_backup_staleness_local_no_directory(self):
+        """With backup_dir that doesn't exist, returns not_configured."""
+        result = check_backup_staleness(backup_dir="/nonexistent/backup/dir")
+        self.assertEqual(result["status"], "not_configured")
+        self.assertIn("does not exist", result["note"])
+
+    def test_check_backup_staleness_local_no_backup_files(self):
+        """With empty backup directory, returns no_backups_found."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            result = check_backup_staleness(backup_dir=tmpdir)
+            self.assertEqual(result["status"], "no_backups_found")
+            self.assertTrue(result["is_stale"])
+            self.assertIsNone(result["latest_object"])
+
+    def test_check_backup_staleness_local_recent_backup(self):
+        """With a recent encrypted backup file, returns checked and not stale."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # Create a fake .enc file
+            enc_file = Path(tmpdir) / "smartspend_db_20240115T120000Z_abcdef12.enc"
+            enc_file.write_bytes(b"fake encrypted backup data")
+            result = check_backup_staleness(backup_dir=tmpdir, max_age_hours=24)
+            self.assertEqual(result["status"], "checked")
+            self.assertFalse(result["is_stale"])
+            self.assertEqual(result["latest_object"], enc_file.name)
+            self.assertIsNotNone(result["last_backup_age_hours"])
+            self.assertLess(result["last_backup_age_hours"], 1)
+
+    def test_check_backup_staleness_local_stale_backup(self):
+        """With an old encrypted backup file, returns checked and stale."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            enc_file = Path(tmpdir) / "smartspend_db_old.enc"
+            enc_file.write_bytes(b"fake encrypted backup data")
+            # Set modification time to 10 days ago
+            old_time = (datetime.now(timezone.utc) - timedelta(days=10)).timestamp()
+            os.utime(enc_file, (old_time, old_time))
+            result = check_backup_staleness(backup_dir=tmpdir, max_age_hours=24)
+            self.assertEqual(result["status"], "checked")
+            self.assertTrue(result["is_stale"])
+            self.assertGreater(result["last_backup_age_hours"], 24 * 9)
+            self.assertIn("latest_path", result)
+
+    def test_check_backup_staleness_local_picks_newest(self):
+        """When multiple .enc files exist, picks the most recently modified."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            old_file = Path(tmpdir) / "old.enc"
+            new_file = Path(tmpdir) / "new.enc"
+            old_file.write_bytes(b"old backup")
+            new_file.write_bytes(b"new backup")
+            # Make new file newer
+            new_time = datetime.now(timezone.utc).timestamp()
+            old_time = (datetime.now(timezone.utc) - timedelta(days=5)).timestamp()
+            os.utime(old_file, (old_time, old_time))
+            os.utime(new_file, (new_time, new_time))
+            result = check_backup_staleness(backup_dir=tmpdir, max_age_hours=24)
+            self.assertEqual(result["status"], "checked")
+            self.assertEqual(result["latest_object"], "new.enc")
+            self.assertFalse(result["is_stale"])
 
 
 if __name__ == "__main__":

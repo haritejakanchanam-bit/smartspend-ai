@@ -2,11 +2,27 @@
 const configuredApiRoot = import.meta.env.VITE_API_BASE_URL?.trim();
 const API_ROOT = (
   configuredApiRoot ||
-  (import.meta.env.DEV ? "http://127.0.0.1:18006" : "")
+  (import.meta.env.DEV ? "http://localhost:8000" : "")
 ).replace(/\/+$/, "");
 
 export function clearCsrfToken() {
   // CSRF tokens are fetched fresh for each unsafe request.
+}
+
+// fetch() rejects with an opaque "Failed to fetch" TypeError when the network
+// is unreachable. Surface a message the user can act on instead.
+const NETWORK_ERROR_MESSAGE =
+  "SmartSpend could not reach the server. Please check your connection and try again.";
+
+async function fetchOrNetworkError(url, options) {
+  try {
+    return await fetch(url, options);
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error(NETWORK_ERROR_MESSAGE);
+    }
+    throw error;
+  }
 }
 
 async function getCsrfToken() {
@@ -14,7 +30,7 @@ async function getCsrfToken() {
     throw new Error("SmartSpend API is not configured.");
   }
 
-  const response = await fetch(`${API_ROOT}/auth/csrf`, {
+  const response = await fetchOrNetworkError(`${API_ROOT}/auth/csrf`, {
     method: "GET",
     credentials: "include",
     cache: "no-store",
@@ -59,7 +75,7 @@ export async function apiRequest(path, options = {}) {
   };
 
   const send = () =>
-    fetch(`${API_ROOT}${path}`, {
+    fetchOrNetworkError(`${API_ROOT}${path}`, {
       ...options,
       method,
       credentials: "include",
@@ -146,7 +162,7 @@ export async function downloadDataExport(format = "json") {
     throw new Error("SmartSpend is not connected to its API.");
   }
 
-  const response = await fetch(
+  const response = await fetchOrNetworkError(
     `${API_ROOT}/privacy/export?format=${encodeURIComponent(format)}`,
     {
       credentials: "include",

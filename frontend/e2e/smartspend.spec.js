@@ -13,9 +13,11 @@ test.describe("SmartSpend AI Real Browser E2E", () => {
     const userBEmail = `e2e.userb.${suffix}@example.test`;
     const password = "E2E-Strong-Password-123!";
 
-    // 1. Load app and switch to Create account
+    // 1. Load app - default authMode is now "login", showing login screen
     await page.goto("/");
-    await page.getByRole("button", { name: /create an account/i }).click();
+
+    // 2. Switch to registration mode
+    await page.getByRole("button", { name: /^New here\? Create an account$/i }).click();
 
     // Verify privacy notice & links are visible
     await expect(page.getByText(/Privacy notice before signup/i)).toBeVisible();
@@ -25,7 +27,7 @@ test.describe("SmartSpend AI Real Browser E2E", () => {
     await page.getByRole("checkbox").check();
     await page.getByRole("button", { name: /^Create account$/i }).click();
 
-    // 2. Sign in if prompted
+    // 3. Sign in if prompted (redirects back to login)
     const signInBtn = page.getByRole("button", { name: /^Sign in$/i });
     if (await signInBtn.isVisible().catch(() => false)) {
       await page.getByLabel(/Email/i).fill(userAEmail);
@@ -34,7 +36,7 @@ test.describe("SmartSpend AI Real Browser E2E", () => {
     }
     await expect(page.locator("button.logout-button")).toBeAttached({ timeout: 15_000 });
 
-    // 3. Verify security invariants: no JWT in localStorage, sessionStorage, or document.cookie
+    // 4. Verify security invariants: no JWT in localStorage, sessionStorage, or document.cookie
     const storageTokens = await page.evaluate(() => ({
       local: localStorage.getItem("smartspend_token"),
       session: sessionStorage.getItem("smartspend_token"),
@@ -44,20 +46,24 @@ test.describe("SmartSpend AI Real Browser E2E", () => {
     expect(storageTokens.session).toBeNull();
     expect(storageTokens.cookie).not.toContain("smartspend_session");
 
-    // 4. Refresh page and verify HttpOnly cookie keeps session active
+    // 5. Refresh page and verify HttpOnly cookie keeps session active
     await page.reload();
     await expect(page.locator("button.logout-button")).toBeAttached({ timeout: 15_000 });
 
-    // 5. Two-user isolation check in a separate browser context (User B)
+    // 6. Two-user isolation check in a separate browser context (User B)
     const contextB = await browser.newContext();
     const pageB = await contextB.newPage();
     await pageB.goto("/");
-    await pageB.getByRole("button", { name: /create an account/i }).click();
+
+    // User B starts at login; switch to register
+    await pageB.getByRole("button", { name: /^New here\? Create an account$/i }).click();
     await pageB.getByLabel(/Your name/i).fill("E2E User B");
     await pageB.getByLabel(/Email/i).fill(userBEmail);
     await pageB.getByLabel(/Password/i).fill(password);
     await pageB.getByRole("checkbox").check();
     await pageB.getByRole("button", { name: /^Create account$/i }).click();
+
+    // Sign in User B
     const signInBtnB = pageB.getByRole("button", { name: /^Sign in$/i });
     if (await signInBtnB.isVisible().catch(() => false)) {
       await pageB.getByLabel(/Email/i).fill(userBEmail);
@@ -68,7 +74,7 @@ test.describe("SmartSpend AI Real Browser E2E", () => {
     await expect(pageB.getByText(userAEmail)).toHaveCount(0);
     await contextB.close();
 
-    // 6. Logout User A (open mobile drawer if needed)
+    // 7. Logout User A (open mobile drawer if needed)
     const logoutBtn = page.locator("button.logout-button");
     const menuBtn = page.locator("button.menu-toggle, button[aria-label*='menu' i]").first();
     // If the logout button is not visible, open the mobile sidebar first

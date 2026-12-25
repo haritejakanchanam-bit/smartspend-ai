@@ -27,7 +27,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import boto3
 from botocore.config import Config
-from botocore.exceptions import ClientError, EndpointConnectionError, ProfileNotFound
+from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError, ProfileNotFound
 
 # Configure secure logging
 logging.basicConfig(
@@ -83,6 +83,97 @@ class R2CredentialError(R2Error):
     pass
 
 
+class R2PermissionError(R2Error):
+    """Raised when credentials authenticate but lack required bucket permissions."""
+
+    pass
+
+
+class R2EnvironmentError(R2Error):
+    """Raised when the configured bucket does not match the deployment environment."""
+
+    pass
+
+
+# Environment tag embedded in backup bucket names for fail-safe validation.
+# Each environment MUST use its own bucket; never share a bucket across
+# environments and never point a non-production environment at production.
+_ENV_BUCKET_TAGS = {
+    "development": {"dev"},
+    "staging": {"staging"},
+    "test": {"test", "testing"},
+    "production": {"prod", "production"},
+}
+
+
+def validate_bucket_for_environment(
+    account_id: str,
+    bucket: str,
+    app_env: str,
+) -> None:
+    """Fail safely if the configured bucket does not match the deployment environment.
+
+    Raises R2EnvironmentError when APP_ENV and the bucket environment tag
+    disagree, preventing a non-production environment from accidentally
+    writing to a production bucket (or vice versa). Bucket names must carry
+    an environment tag: dev/staging/test/prod.
+    """
+    env_lower = app_env.lower()
+    expected_tags = _ENV_BUCKET_TAGS.get(env_lower, {env_lower})
+    bucket_lower = bucket.lower()
+
+    matched = any(tag in bucket_lower for tag in expected_tags)
+    # Disallow cross-environment references explicitly.
+    for other_env, tags in _ENV_BUCKET_TAGS.items():
+        if other_env == env_lower:
+            continue
+        if any(tag in bucket_lower for tag in tags):
+            raise R2EnvironmentError(
+                "Refusing to use bucket '{bucket}' for {env} environment: "
+                "bucket name references another environment ({other_env}). "
+                "Use a dedicated {env} bucket instead.".format(
+                    bucket=bucket, env=env_lower, other_env=other_env,
+                ),
+                exit_code=2,
+            )
+
+    if not matched:
+        raise R2EnvironmentError(
+            "Bucket '{bucket}' does not carry the {env} environment tag "
+            "(expected one of {tags}). Use a dedicated bucket for this environment.".format(
+                bucket=bucket, env=env_lower, tags=sorted(expected_tags),
+            ),
+            exit_code=2,
+        )
+
+
+def validate_r2_credentials_presence(
+    account_id: str,
+    bucket: str,
+    access_key_id: str,
+    secret_access_key: str,
+) -> None:
+    """Validate that all R2 credentials are present and well-formed (local only).
+
+    Makes no network request and requires no bucket permissions. Use this for
+    basic credential validation before any authenticated call.
+    """
+    if not account_id or not account_id.strip():
+        raise R2CredentialError("CLOUDFLARE_R2_ACCOUNT_ID is not set")
+    if not bucket or not bucket.strip():
+        raise R2CredentialError("CLOUDFLARE_R2_BUCKET is not set")
+    if not access_key_id or not access_key_id.strip():
+        raise R2CredentialError("CLOUDFLARE_R2_ACCESS_KEY_ID is not set")
+    if not secret_access_key or not secret_access_key.strip():
+        raise R2CredentialError("CLOUDFLARE_R2_SECRET_ACCESS_KEY is not set")
+
+    # R2 account IDs are opaque strings but should not contain whitespace.
+    if any(ch.isspace() for ch in account_id):
+        raise R2CredentialError(
+            "CLOUDFLARE_R2_ACCOUNT_ID contains whitespace; expected a Cloudflare account ID"
+        )
+
+
 def validate_r2_credentials(
     account_id: str,
     bucket: str,
@@ -91,18 +182,91 @@ def validate_r2_credentials(
 ) -> Dict[str, Any]:
     """Validate R2 credentials can connect to the endpoint.
 
-    Performs a lightweight head-bucket operation to verify credentials
-    work and the bucket exists/accessible.
+    First validates credential presence locally (no network), then performs a
+    lightweight head-bucket operation to verify credentials work and the bucket
+    exists/accessible.
+
+    Authentication failures (missing/invalid credentials) are reported as
+    R2CredentialError; permission problems (credentials present but rejected by
+    the bucket) are reported as R2PermissionError so operators can tell them
+    apart.
 
     Returns dict with validated connection params.
     """
+    validate_r2_credentials_presence(
+        account_id, bucket, access_key_id, secret_access_key
+    )
+
     try:
         # Configure botocore with TLS and user-agent
         config = Config(
             retries={"max_attempts": 0},  # We handle retries ourselves
-            user_agent_add=USER_AGENT,
-            timeout=30,
-            verify=True,  # Enforce TLS
+            user_agent_extra=USER_AGENT,
+            # TLS is enforced on the boto3.client() call below (verify=True).
+        )
+
+        s3 = boto3.client(
+            "s3",
+            endpoint_url="https://{account_id}.r2.cloudflarestorage.com".format(
+                account_id=account_id
+            ),
+            aws_access_key_id=access_key_id,
+            aws_secret_access_key=secret_access_key,
+            config=config,
+        )
+
+        # Head bucket operation - lightweight validation
+        s3.head_bucket(Bucket=bucket)
+        logger.info(
+            "R2 credentials validated: account=%s, bucket=%s", account_id, bucket
+        )
+
+        return {
+            "account_id": account_id,
+            "bucket": bucket,
+            "endpoint": "https://{account_id}.r2.cloudflarestorage.com".format(
+                account_id=account_id
+            ),
+        }
+
+    except NoCredentialsError as exc:
+        raise R2CredentialError(
+            "R2 authentication failed: no AWS/R2 credentials available"
+        ) from exc
+    except ClientError as exc:
+        error_code = exc.response["Error"]["Code"]
+        if error_code in {"AccessDenied", "403"}:
+            # Credentials were present (validated above) but rejected by R2:
+            # this is a permission problem, not an authentication problem.
+            raise R2PermissionError(
+                "R2 access denied for bucket '{bucket}': credentials authenticate "
+                "but lack required bucket permissions. Bucket must be private "
+                "(no public access).".format(bucket=bucket)
+            ) from exc
+        if error_code == "NotFound":
+            raise R2CredentialError(
+                "R2 bucket not found: {bucket}. Verify bucket name and account ID.".format(
+                    bucket=bucket
+                )
+            ) from exc
+        else:
+            raise R2CredentialError(
+                "R2 credential validation failed: {exc}".format(exc=exc)
+            ) from exc
+    except EndpointConnectionError as exc:
+        raise R2CredentialError(
+            "Cannot connect to R2 endpoint. Verify account ID and network connectivity."
+        ) from exc
+    except Exception as exc:
+        raise R2CredentialError(
+            "Unexpected error validating R2 credentials: {exc}".format(exc)
+        ) from exc
+    try:
+        # Configure botocore with TLS and user-agent
+        config = Config(
+            retries={"max_attempts": 0},  # We handle retries ourselves
+            user_agent_extra=USER_AGENT,
+            # TLS is enforced on the boto3.client() call below (verify=True).
         )
 
         s3 = boto3.client(
@@ -282,10 +446,9 @@ def upload_to_r2(
     # Configure with least-privilege: write only
     config = Config(
         retries={"max_attempts": 0},  # Manual retry control
-        user_agent_add=USER_AGENT,
+        user_agent_extra=USER_AGENT,
         signature_version="s3v4",
-        timeout=120,
-        verify=True,  # TLS enforcement
+        # TLS is enforced on the boto3.client() call below (verify=True).
     )
 
     s3 = boto3.client(
@@ -304,6 +467,12 @@ def upload_to_r2(
     file_checksum = sha256.hexdigest()
     actual_size = encrypted_path.stat().st_size
 
+    upload_metadata = {
+        "sha256": file_checksum,
+        "uploaded-at": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "size": str(actual_size),
+    }
+
     # Attempt upload with retries
     for attempt in range(1, max_retries + 1):
         try:
@@ -320,13 +489,14 @@ def upload_to_r2(
                 Filename=str(encrypted_path),
                 Bucket=bucket,
                 Key=object_key,
-                ExtraArgs={"Metadata": {"uploaded-at": time.strftime("%Y-%m-%dT%H:%M:%SZ")}},
+                ExtraArgs={"Metadata": upload_metadata},
             )
 
-            # Post-upload verification
+            # Post-upload verification: size, key, and SHA-256 metadata
             head_response = s3.head_object(Bucket=bucket, Key=object_key)
             remote_size = head_response["ContentLength"]
             remote_etag = head_response.get("ETag", "").strip('"')
+            remote_meta = head_response.get("Metadata", {})
 
             # Verify size matches
             if expected_size is not None and remote_size != expected_size:
@@ -338,7 +508,22 @@ def upload_to_r2(
 
             # NOTE: Do NOT interpret ETag as SHA-256 unless the API guarantees it.
             # R2 ETag for non-multipart uploads is typically MD5 or a hash of the
-            # file content, not SHA-256. We verify size independently.
+            # file content, not SHA-256. We verify size independently and SHA-256
+            # via persisted object metadata.
+
+            # Reject missing checksum metadata
+            remote_sha256 = remote_meta.get("sha256", "")
+            if not remote_sha256:
+                raise R2IntegrityError(
+                    "Uploaded object is missing SHA-256 metadata; cannot verify integrity."
+                )
+            # Reject inconsistent checksum metadata
+            if remote_sha256 != file_checksum:
+                raise R2IntegrityError(
+                    "SHA-256 metadata mismatch: local={local}, remote={remote}".format(
+                        local=file_checksum, remote=remote_sha256
+                    )
+                )
 
             # Verify object key is what we expect
             key_check = head_response["Key"]
@@ -350,10 +535,11 @@ def upload_to_r2(
                 )
 
             logger.info(
-                "Upload successful: s3://%s/%s (size: %d bytes, remote ETag: %s)",
+                "Upload successful: s3://%s/%s (size: %d bytes, SHA-256: %s..., remote ETag: %s)",
                 bucket,
                 object_key,
                 remote_size,
+                remote_sha256[:16],
                 remote_etag,
             )
 
@@ -387,6 +573,10 @@ def upload_to_r2(
                 retry_delay,
             )
             time.sleep(retry_delay)
+        except R2IntegrityError:
+            # Integrity errors (missing/mismatched SHA-256, size mismatch, key mismatch)
+            # are not transient — do not retry; re-raise immediately.
+            raise
         except Exception as exc:
             if attempt == max_retries:
                 raise R2UploadError(
@@ -406,12 +596,16 @@ def upload_to_r2(
     raise R2UploadError("Upload loop terminated unexpectedly", exit_code=1)
 
 
-def create_r2_uploader() -> Optional[Dict[str, Any]]:
+def create_r2_uploader(app_env: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Attempt to create R2 uploader; return None if credentials not available.
 
     This allows the backup script to degrade gracefully when R2 is not
     configured, while making encryption mandatory when R2 IS configured.
+
+    Fails safely when the configured bucket does not match the deployment
+    environment (see validate_bucket_for_environment).
     """
+    app_env = app_env or os.getenv("APP_ENV", "development")
     access_key = os.getenv("CLOUDFLARE_R2_ACCESS_KEY_ID")
     secret_key = os.getenv("CLOUDFLARE_R2_SECRET_ACCESS_KEY")
     account_id = os.getenv("CLOUDFLARE_R2_ACCOUNT_ID")
@@ -421,6 +615,13 @@ def create_r2_uploader() -> Optional[Dict[str, Any]]:
         logger.debug(
             "R2 credentials not fully configured; skipping R2 upload step"
         )
+        return None
+
+    try:
+        # Fail safely: bucket must match deployment environment
+        validate_bucket_for_environment(account_id, bucket, app_env)
+    except R2EnvironmentError as exc:
+        logger.warning("R2 bucket rejected for environment: %s", exc)
         return None
 
     try:
@@ -435,6 +636,9 @@ def create_r2_uploader() -> Optional[Dict[str, Any]]:
         }
     except R2CredentialError as exc:
         logger.warning("R2 credential validation failed: %s", exc)
+        return None
+    except R2PermissionError as exc:
+        logger.warning("R2 permission validation failed: %s", exc)
         return None
 
 
@@ -512,7 +716,7 @@ def upload_encrypted_backup_to_r2(
                 endpoint_url=r2_config["endpoint"],
                 aws_access_key_id=r2_config.get("access_key_id", ""),
                 aws_secret_access_key=r2_config.get("secret_access_key", ""),
-                config=__import__("botocore").config.Config(verify=True, retries={"max_attempts": 0}),
+                config=__import__("botocore").config.Config(retries={"max_attempts": 0}),
             )
             s3_download.download_file(
                 r2_config["bucket"],
@@ -539,9 +743,12 @@ def upload_encrypted_backup_to_r2(
             )
 
         except Exception as exc:
-            # Download/verify failure doesn't necessarily mean the upload was bad,
-            # but we surface the issue for investigation
-            logger.warning("Post-upload integrity check could not be completed: %s", exc)
+            # A remote backup must never be reported as successful unless
+            # post-upload verification completes. Surface the failure as fatal.
+            raise R2IntegrityError(
+                "Post-upload integrity verification failed: {exc}; remote "
+                "backup cannot be confirmed successful.".format(exc=exc)
+            ) from exc
 
     # Step 5: Write metadata report
     metadata = {

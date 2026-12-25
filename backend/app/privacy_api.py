@@ -448,6 +448,6 @@ def _csv_safe(value):
         value = format(value, "f")
     else:
         value = str(value)
-    if value.startswith(("=", "+", "-", "@", "\t", "\r")):
+    if value.startswith(("=", ",", "-", "@", "\t", "\r")):
         return "'" + value
     return value

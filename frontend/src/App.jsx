@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import { apiRequest, login as apiLogin, register as apiRegister, fetchAIInsights } from "./api.js";
 import TaxPage from "./TaxPage.jsx";

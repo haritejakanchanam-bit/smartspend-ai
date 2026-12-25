@@ -1,7 +1,8 @@
 """Gemini AI client and insights generation service.
 
-Calls Google Gemini API (gemini-1.5-flash) to generate personalized financial tips.
-Falls back gracefully to deterministic rule-based tips if unconfigured or on failure.
+Calls Google Gemini API to generate personalized financial tips.
+Supports configurable model via GEMINI_MODEL env var; falls back gracefully
+to deterministic rule-based tips if unconfigured or on failure.
 """
 
 from __future__ import annotations
@@ -18,7 +19,15 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger("ai_insights")
 
-GEMINI_API_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
+# Default Gemini model; can be overridden with GEMINI_MODEL env var.
+# Supported values per Google documentation:
+#   gemini-1.5-flash (fast, efficient)
+#   gemini-1.5-flash-8b (compact, lower latency)
+#   gemini-1.5-pro (highest performance)
+# See: https://ai.google.dev/gemini-api/docs/models
+GEMINI_DEFAULT_MODEL = "gemini-1.5-flash"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", GEMINI_DEFAULT_MODEL).strip()
+GEMINI_API_ENDPOINT = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
 REQUEST_TIMEOUT_SECONDS = 10.0
 
 

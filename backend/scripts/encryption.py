@@ -124,6 +124,21 @@ class BackupDecryptionError(Exception):
     pass
 
 
+class BackupError(Exception):
+    """Raised when backup encryption/decryption operations fail.
+
+    This is the base exception for all backup encryption errors.
+    More specific subclasses include BackupKeyError and BackupDecryptionError.
+
+    Attributes:
+        exit_code: Exit code for CLI usage (default 1).
+    """
+
+    def __init__(self, message: str, exit_code: int = 1):
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
 def derive_key_from_password(password: str, salt: bytes) -> bytes:
     """Derive a 256-bit key from a password using PBKDF2-HMAC-SHA256.
 

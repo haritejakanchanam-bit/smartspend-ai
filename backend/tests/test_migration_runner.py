@@ -42,7 +42,13 @@ class MigrationRunnerTests(unittest.TestCase):
     def test_bootstrap_ledger_covers_existing_current_schema_without_rerunning_sql(self):
         engine = create_engine("sqlite://")
         try:
-            initialize_empty_database(engine, confirmed_empty_database=True)
+            initialize_empty_database(
+                engine,
+                confirmed_empty_database=True,
+                app_env="staging",
+                smartspend_migration_target="staging",
+                test_mode=True,
+            )
             with engine.connect() as connection:
                 state = plan(connection)
             self.assertIsNone(state["blocked"])

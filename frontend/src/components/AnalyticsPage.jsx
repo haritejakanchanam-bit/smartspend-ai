@@ -1,12 +1,7 @@
 import React, { useMemo } from "react";
 import { LineChart, Sparkles } from "lucide-react";
-import { CATEGORIES, CATEGORY_ICONS, formatMoney, getMonthKey } from "../App.jsx";
-
-// Module-level snapshot initialized once at load time
-const _baseTimeSnapshot = (() => {
-  const now = new Date();
-  return { baseMonth: now.getMonth(), baseYear: now.getFullYear() };
-})();
+import { CATEGORIES, CATEGORY_ICONS, getMonthKey, _baseTimeSnapshot } from "../utils/constants.js";
+import { formatMoney } from "../utils/formatters.js";
 
 function AnalyticsPage({ expenses }) {
   const { baseMonth, baseYear } = _baseTimeSnapshot;

@@ -133,6 +133,7 @@ describe('login', () => {
     global.fetch = vi.fn()
     localStorage.clear()
     sessionStorage.clear()
+    // Mock import.meta.env
     vi.stubGlobal('importMeta', {
       env: {
         VITE_API_BASE_URL: 'http://localhost:18000',
@@ -174,6 +175,7 @@ describe('register', () => {
     global.fetch = vi.fn()
     localStorage.clear()
     sessionStorage.clear()
+    // Mock import.meta.env
     vi.stubGlobal('importMeta', {
       env: {
         VITE_API_BASE_URL: 'http://localhost:18000',
@@ -212,6 +214,7 @@ describe('downloadDataExport', () => {
     global.fetch = vi.fn()
     localStorage.clear()
     sessionStorage.clear()
+    // Mock import.meta.env
     vi.stubGlobal('importMeta', {
       env: {
         VITE_API_BASE_URL: 'http://localhost:18000',

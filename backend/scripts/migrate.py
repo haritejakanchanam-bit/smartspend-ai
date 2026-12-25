@@ -104,6 +104,8 @@ def apply_pending(engine, *, directory: Path = MIGRATIONS_DIR):
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Inspect migrations; writes are explicit and staging-only.")
     parser.add_argument("--execute", action="store_true", help="Apply pending migrations after confirmation (staging only).")
+    parser.add_argument("--validate", action="store_true", help="Validate migration ordering, checksums, and state without making changes.")
+    parser.add_argument("--dry-run", action="store_true", help="Alias for --validate (CI compatibility).")
     parser.add_argument("--target", choices=("staging",), help="Explicitly attest the selected target is staging.")
     parser.add_argument("--yes", action="store_true", help="Skip confirmation prompt (CI use only).")
     args = parser.parse_args(argv)
@@ -119,6 +121,9 @@ def main(argv=None) -> int:
         if state["blocked"]:
             print(f"Blocked: {state['blocked']}", file=sys.stderr)
             return 2
+        if args.validate or args.dry_run:
+            print("Validation passed: migration ordering and checksums are correct.")
+            return 0
         if not args.execute:
             print("Dry run only; no database changes made.")
             return 0

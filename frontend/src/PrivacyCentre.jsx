@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, Download, FileText, LockKeyhole, ShieldCheck, Trash2 } from "lucide-react";
 import { apiRequest, downloadDataExport } from "./api.js";
 
