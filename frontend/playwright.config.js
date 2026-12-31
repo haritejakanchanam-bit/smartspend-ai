@@ -8,6 +8,8 @@ export default defineConfig({
     channel: "msedge",
     headless: true,
     trace: "off",
+    // Staging support: set STAGING_E2E_URL to enable staging tests
+    // STAGING_E2E_URL=https://smartspend-api-staging.onrender.com
   },
   projects: [
     {

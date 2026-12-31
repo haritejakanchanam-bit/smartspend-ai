@@ -327,6 +327,12 @@ button {
   pointer-events: auto;
 }
 
+/* Sibling overlay rendered outside the transformed aside */
+.mobile-sidebar-overlay.open {
+  display: block;
+  pointer-events: auto;
+}
+
 .menu-toggle {
   display: none;
   width: 44px;
@@ -2295,6 +2301,15 @@ select:focus {
   .sidebar.mobile-open {
     transform: translateX(0);
     box-shadow: 4px 0 24px rgba(0, 0, 0, 0.15);
+  }
+
+  /* Overlay sits beside the open sidebar (not over it) so nav/logout
+     buttons inside the sidebar remain clickable; clicking the dimmed
+     content area closes the sidebar. */
+  .sidebar.mobile-open .mobile-sidebar-overlay,
+  .mobile-sidebar-overlay.open {
+    left: 260px;
+    right: 0;
   }
 
   .menu-toggle {

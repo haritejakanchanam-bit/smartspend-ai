@@ -57,8 +57,28 @@ def log_security_event(
     resource: str | None = None,
     metadata: dict[str, Any] | None = None,
     db: Session | None = None,
+    required: bool = False,
 ) -> dict[str, Any]:
-    """Emit a structured JSON security audit log and optionally persist to DB."""
+    """Emit a structured JSON security audit log and optionally persist to DB.
+
+    Args:
+        event_type: Type of security event being logged
+        outcome: "success" or "failure"
+        user_id: ID of the user involved
+        ip_address: Client IP address (will be hashed)
+        resource: Resource being accessed
+        metadata: Additional context to log
+        db: Database session for persistence
+        required: If True, exceptions during audit persistence are NOT suppressed.
+                  Use for audit events critical to security (e.g., MFA enrollment).
+                  Default False maintains backward compatibility with best-effort logging.
+
+    Returns:
+        The log entry dict (for programmatic access to timestamp/event info)
+
+    Raises:
+        Exception: If required=True and the audit database operation fails
+    """
     safe_meta = _sanitize_metadata(metadata)
     entry = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -72,11 +92,26 @@ def log_security_event(
     logger.info(json.dumps(entry, sort_keys=True))
 
     if db is not None:
-        try:
-            conn = db.connection()
-            if inspect(conn).has_table("security_audit_logs"):
-                from .models.privacy import SecurityAuditLog
-                with db.begin_nested():
+        conn = db.connection()
+        has_table = inspect(conn).has_table("security_audit_logs")
+        if required:
+            if not has_table:
+                raise RuntimeError("security_audit_logs table does not exist (required for this operation)")
+            from .models.privacy import SecurityAuditLog
+            db.add(SecurityAuditLog(
+                event_type=event_type[:64],
+                outcome=outcome[:24],
+                user_id=user_id,
+                ip_hash=entry["ip_hash"],
+                resource=resource[:120] if resource else None,
+                metadata_json=json.dumps(safe_meta, sort_keys=True),
+            ))
+            db.flush()
+        else:
+            # Best-effort: skip audit if table doesn't exist or any error occurs
+            if has_table:
+                try:
+                    from .models.privacy import SecurityAuditLog
                     db.add(SecurityAuditLog(
                         event_type=event_type[:64],
                         outcome=outcome[:24],
@@ -86,7 +121,6 @@ def log_security_event(
                         metadata_json=json.dumps(safe_meta, sort_keys=True),
                     ))
                     db.flush()
-        except Exception:
-            # Never break the primary request or leak details if audit table is unavailable.
-            pass
+                except Exception:
+                    pass
     return entry

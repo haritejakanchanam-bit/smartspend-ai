@@ -331,5 +331,75 @@ def fake_sender(*args):
     pass
 
 
+class EmailValidationTests(unittest.TestCase):
+    """Tests for recipient email address validation in send_email."""
+
+    def test_send_email_validates_recipient_format(self):
+        """send_email raises ValueError for malformed recipient addresses."""
+        from app.notifications import send_email
+        invalid_addresses = [
+            "",
+            "   ",
+            None,
+            "not-an-email",
+            "@example.com",
+            "user@",
+            "user @example.com",
+            "user@example",
+            "user@example..com",
+        ]
+        for addr in invalid_addresses:
+            with self.subTest(addr=repr(addr)):
+                with self.assertRaises(ValueError):
+                    send_email(recipient=addr, subject="S", body="B")
+
+    def test_send_email_normalizes_recipient(self):
+        """send_email strips whitespace and lowercases the recipient."""
+        from app.notifications import send_email
+        with patch.dict(os.environ, {"EMAIL_PROVIDER": "resend"}, clear=False):
+            with patch("app.notifications._send_via_resend") as mock_send:
+                mock_send.return_value = None
+                send_email(recipient="  User@Example.COM  ", subject="S", body="B")
+                mock_send.assert_called_once()
+                called_recipient = mock_send.call_args[0][0]
+                self.assertEqual(called_recipient, "user@example.com")
+
+
+class NoEncryptionKeyTests(unittest.TestCase):
+    """Tests proving emails are not silently dropped when OUTBOX_ENCRYPTION_KEY is missing."""
+
+    def test_queue_email_returns_none_without_encryption_key(self):
+        """queue_email returns None when encryption key is missing."""
+        from app.notifications import queue_email
+        engine, SessionFactory = make_test_db()
+        try:
+            with patch.dict(os.environ, {"OUTBOX_ENCRYPTION_KEY": ""}, clear=False):
+                with SessionFactory() as db:
+                    result = queue_email(
+                        db,
+                        event_type="test",
+                        recipient="a@b.com",
+                        subject="S",
+                        body="B",
+                        idempotency_key="test-no-key",
+                    )
+                    self.assertIsNone(result)
+        finally:
+            engine.dispose()
+
+    def test_process_outbox_batch_reports_blocked_without_encryption_key(self):
+        """process_outbox_batch reports all as blocked when encryption key is missing."""
+        from app.notifications import process_outbox_batch
+        engine, SessionFactory = make_test_db()
+        try:
+            with patch.dict(os.environ, {"OUTBOX_ENCRYPTION_KEY": ""}, clear=False):
+                result = process_outbox_batch(SessionFactory, limit=5, sender=fake_sender, now=datetime.now(timezone.utc))
+                self.assertEqual(result["delivered"], 0)
+                self.assertEqual(result["retrying"], 0)
+                self.assertEqual(result["blocked"], 5)
+        finally:
+            engine.dispose()
+
+
 if __name__ == "__main__":
     unittest.main()

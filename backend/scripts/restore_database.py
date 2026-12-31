@@ -60,6 +60,7 @@ try:
     from scripts.r2_uploader import (
         R2Error,
         R2CredentialError,
+        _resolve_r2_keys,
         create_r2_uploader,
         verify_encrypted_backup,
     )
@@ -134,6 +135,16 @@ def is_production_database(conn_params: Dict[str, Any]) -> bool:
     host = conn_params.get("host", "").lower()
     database = conn_params.get("dbname", "").lower()
     port = conn_params.get("port", 5432)
+
+    # Dedicated isolated test databases (Mission 4 naming convention) on
+    # loopback are safe restore targets even though the name contains
+    # "smartspend" — they are never production.
+    import re as _re
+
+    if host in {"localhost", "127.0.0.1", "::1"} and _re.fullmatch(
+        r"smartspend_(?:pg_it|isolated)_[a-z0-9_]{3,64}", database
+    ):
+        return False
 
     # Check host patterns
     for pattern in PRODUCTION_HOST_PATTERNS:
@@ -512,7 +523,7 @@ def verify_restored_schema(conn_params: Dict[str, Any]) -> Dict[str, Any]:
     - Tables exist
     - Indexes exist
     - Foreign keys exist
-    - Migration history table exists (alembic_version)
+    - Migration history table exists (schema_migrations)
 
     Returns dict with verification results.
     """
@@ -557,11 +568,12 @@ def verify_restored_schema(conn_params: Dict[str, Any]) -> Dict[str, Any]:
                 """)
                 foreign_keys = [row[0] for row in cur.fetchall()]
 
-                # Check for alembic_version table (migration history)
+                # SmartSpend uses schema_migrations (no Alembic): check applied
+                # migration rows written by scripts/migrate.py.
                 cur.execute("""
                     SELECT EXISTS (
                         SELECT 1 FROM pg_tables
-                        WHERE schemaname = 'public' AND tablename = 'alembic_version'
+                        WHERE schemaname = 'public' AND tablename = 'schema_migrations'
                     );
                 """)
                 has_migration_table = cur.fetchone()[0]
@@ -569,8 +581,13 @@ def verify_restored_schema(conn_params: Dict[str, Any]) -> Dict[str, Any]:
                 migration_version = None
                 if has_migration_table:
                     try:
-                        cur.execute("SELECT version_num FROM alembic_version;")
-                        migration_version = cur.fetchone()[0]
+                        cur.execute(
+                            "SELECT version FROM schema_migrations "
+                            "WHERE source = 'migration' "
+                            "ORDER BY applied_at DESC, version DESC LIMIT 1;"
+                        )
+                        row = cur.fetchone()
+                        migration_version = row[0] if row else None
                     except Exception:
                         pass
 
@@ -602,10 +619,17 @@ def download_backup_from_r2(
     import boto3
     from botocore.config import Config
 
-    endpoint_url = r2_config["endpoint"]
+    endpoint_url = r2_config.get("endpoint") or (
+        "https://{account_id}.r2.cloudflarestorage.com".format(
+            account_id=r2_config.get("account_id", "")
+        )
+    )
     bucket = r2_config["bucket"]
-    access_key_id = r2_config.get("access_key_id", "")
-    secret_access_key = r2_config.get("secret_access_key", "")
+    try:
+        access_key_id, secret_access_key = _resolve_r2_keys(r2_config)
+    except Exception:
+        access_key_id = r2_config.get("access_key_id", "") or os.getenv("CLOUDFLARE_R2_ACCESS_KEY_ID", "")
+        secret_access_key = r2_config.get("secret_access_key", "") or os.getenv("CLOUDFLARE_R2_SECRET_ACCESS_KEY", "")
 
     config = Config(
         retries={"max_attempts": 0},

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { apiRequest, downloadDataExport, login, register } from './api.js'
+import { apiRequest, downloadDataExport, getApiBaseUrl, login, register } from './api.js'
 
 const originalFetch = global.fetch
 const originalImportMeta = global.importMeta
@@ -262,9 +262,56 @@ describe('downloadDataExport', () => {
     await expect(downloadDataExport('json')).rejects.toThrow('Export failed')
   })
 
-  it('throws on missing API config', async () => {
-    // Note: Vite's import.meta cannot be easily stubbed in tests
-    // This is tested in integration tests instead
-    expect(true).toBe(true)
+  it('throws when VITE_API_BASE_URL is not configured', async () => {
+    delete process.env.VITE_API_BASE_URL
+    vi.resetModules()
+    const { apiRequest } = await import('./api.js')
+    await expect(apiRequest('/auth/me')).rejects.toThrow(
+      'SmartSpend is not connected yet. Set VITE_API_BASE_URL to the secure API address.'
+    )
+  })
+})
+
+describe('getApiBaseUrl', () => {
+  it('uses the configured development API URL', () => {
+    expect(getApiBaseUrl({ VITE_API_BASE_URL: 'http://127.0.0.1:8011' })).toBe(
+      'http://127.0.0.1:8011'
+    )
+  })
+
+  it('uses the configured staging API URL', () => {
+    expect(getApiBaseUrl({ VITE_API_BASE_URL: 'https://smartspend-api-staging.onrender.com' })).toBe(
+      'https://smartspend-api-staging.onrender.com'
+    )
+  })
+
+  it('uses the configured production API URL', () => {
+    expect(getApiBaseUrl({ VITE_API_BASE_URL: 'https://api.smartspend.ai' })).toBe(
+      'https://api.smartspend.ai'
+    )
+  })
+
+  it('returns an empty string when VITE_API_BASE_URL is not set (fails safely)', () => {
+    expect(getApiBaseUrl({})).toBe('')
+  })
+
+  it('does not fall back to localhost when no URL is configured', () => {
+    expect(getApiBaseUrl({})).not.toBe('http://localhost:8000')
+    expect(getApiBaseUrl({})).not.toContain('localhost')
+  })
+
+  it('does not silently use staging in production', () => {
+    expect(getApiBaseUrl({})).not.toBe('https://smartspend-api-staging.onrender.com')
+    expect(getApiBaseUrl({})).toBe('')
+  })
+
+  it('does not silently use production in staging', () => {
+    expect(getApiBaseUrl({})).not.toBe('https://api.smartspend.ai')
+  })
+
+  it('strips trailing slashes from the configured URL', () => {
+    expect(getApiBaseUrl({ VITE_API_BASE_URL: 'https://api.smartspend.ai///' })).toBe(
+      'https://api.smartspend.ai'
+    )
   })
 })

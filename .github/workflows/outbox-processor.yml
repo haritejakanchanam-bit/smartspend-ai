@@ -121,4 +121,10 @@ jobs:
           EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
         run: |
           cd backend
-          python -c "import os; import sys; sys.path.insert(0, '.'); from app.database import SessionLocal; from app.monitoring import get_outbox_metrics, evaluate_outbox_alerts, AlertSeverity; metrics = get_outbox_metrics(SessionLocal); print('Outbox metrics:'); [print(f'  {k}: {v}') for k, v in metrics.items()]; alerts = evaluate_outbox_alerts(metrics); [print(f'ALERT [{a.severity.value.upper()}]: {a.title} - {a.message}') for a in alerts]; critical_high = [a for a in alerts if a.severity in (AlertSeverity.CRITICAL, AlertSeverity.HIGH)]; sys.exit(1) if critical_high else None" || true
+          python evaluate_outbox_alerts.py
+          eval_exit=$?
+          # Alert evaluator failures fail the workflow
+          if [ "$eval_exit" -ne 0 ]; then
+            echo "::error::Outbox alert evaluation exited with code $eval_exit"
+            exit $eval_exit
+          fi

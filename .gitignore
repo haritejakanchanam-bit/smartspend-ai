@@ -5,6 +5,7 @@
 
 # Python
 .venv/
+.venv*/
 venv/
 __pycache__/
 *.py[cod]
@@ -39,7 +40,6 @@ security/reports/
 # Temporary and test artifacts
 test-results/
 NIGHTLY.lock
-=
 =*
 *.bak
 
@@ -61,13 +61,25 @@ NIGHTLY.lock
 
 # Tool binaries & downloads
 /actionlint*
-/gitleaks*
+/.gitleaks*
 /*.exe
 /*.zip
 
 # Temp directories
 /.bin/
 /tmp_check/
+
+# Test backup and encryption files (must not be tracked)
+test_backup.dump
+test_backup_with_schema.dump
+test_backup.enc
+test_backup_with_schema.enc
+
+# Backend encryption test files
+backend/*.enc
+
+# Generated backend packaging metadata
+backend/smartspend_backend.egg-info/
 
 # Docker override (local dev only)
 /docker-compose.override.yml

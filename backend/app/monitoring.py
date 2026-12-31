@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import redis
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -283,7 +284,7 @@ def _check_and_set_cooldown_postgres(fingerprint: str) -> tuple[bool, Optional[d
             return False, existing_state
 
     except Exception as exc:
-        logger.warning("PostgreSQL deduplication check failed: %s", exc)
+        logger.warning("PostgreSQL deduplication error: %s", exc)
         return False, None
 
 
@@ -759,6 +760,30 @@ def check_outbox_encryption_health() -> dict[str, Any]:
         return {"status": "invalid", "error": str(exc)}
 
 
+def check_mfa_encryption_health() -> dict[str, Any]:
+    """Check MFA encryption configuration.
+
+    Returns status indicating MFA encryption readiness.
+    - configured: MFA_ENCRYPTION_KEY is set and valid
+    - not_configured: MFA_ENCRYPTION_KEY is not set
+    - invalid: MFA_ENCRYPTION_KEY is set but malformed
+    """
+    from .mfa import _get_mfa_encryption_key
+
+    mfa_key = _get_mfa_encryption_key()
+    if mfa_key is not None:
+        # Key exists and is valid - test encryption round-trip
+        from cryptography.fernet import Fernet
+        try:
+            fernet = Fernet(mfa_key.encode("ascii"))
+            test_payload = fernet.encrypt(b"health-check")
+            fernet.decrypt(test_payload)
+            return {"status": "configured", "error": None}
+        except Exception as exc:
+            return {"status": "invalid", "error": f"Encryption round-trip failed: {type(exc).__name__}"}
+    return {"status": "not_configured", "error": "MFA_ENCRYPTION_KEY not set"}
+
+
 def get_comprehensive_health() -> dict[str, Any]:
     """Get comprehensive health status with timing for all dependencies."""
     checks = {
@@ -766,6 +791,7 @@ def get_comprehensive_health() -> dict[str, Any]:
         "redis": check_redis_health(),
         "rate_limiter": check_rate_limiter_health(),
         "outbox_encryption": check_outbox_encryption_health(),
+        "mfa_encryption": check_mfa_encryption_health(),
     }
 
     overall_status = "ready"
@@ -919,71 +945,6 @@ def check_backup_staleness(r2_config: Optional[dict] = None, max_age_hours: int 
         "is_stale": None,
         "note": "Neither R2 credentials nor backup directory provided; backup staleness cannot be checked",
     }
-
-    try:
-        import boto3
-        from botocore.config import Config
-    except ImportError:
-        return {
-            "status": "not_configured",
-            "last_backup_age_hours": None,
-            "max_age_hours": max_age_hours,
-            "is_stale": None,
-            "note": "boto3 not installed; R2 backup staleness cannot be checked",
-        }
-
-    try:
-        config = Config(
-            retries={"max_attempts": 1},
-            signature_version="s3v4",
-        )
-        s3 = boto3.client(
-            "s3",
-            endpoint_url=r2_config["endpoint"],
-            aws_access_key_id=r2_config.get("access_key_id", ""),
-            aws_secret_access_key=r2_config.get("secret_access_key", ""),
-            config=config,
-        )
-
-        # List objects in the backups prefix, sorted by last-modified
-        paginator = s3.get_paginator("list_objects_v2")
-        latest = None
-        for page in paginator.paginate(Bucket=r2_config["bucket"], Prefix="backups/"):
-            for obj in page.get("Contents", []):
-                if latest is None or obj["LastModified"] > latest["LastModified"]:
-                    latest = obj
-
-        if latest is None:
-            return {
-                "status": "no_backups_found",
-                "last_backup_age_hours": None,
-                "max_age_hours": max_age_hours,
-                "is_stale": True,
-                "note": "No backup objects found in R2 bucket",
-                "latest_object": None,
-            }
-
-        age_delta = datetime.now(timezone.utc) - latest["LastModified"]
-        age_hours = age_delta.total_seconds() / 3600
-        is_stale = age_hours > max_age_hours
-
-        return {
-            "status": "checked",
-            "last_backup_age_hours": round(age_hours, 2),
-            "max_age_hours": max_age_hours,
-            "is_stale": is_stale,
-            "note": None,
-            "latest_object": latest["Key"],
-        }
-    except Exception as exc:
-        logger.warning("R2 backup staleness check failed: %s", exc)
-        return {
-            "status": "error",
-            "last_backup_age_hours": None,
-            "max_age_hours": max_age_hours,
-            "is_stale": None,
-            "note": f"R2 check failed: {type(exc).__name__}",
-        }
 
 
 # --- Alert Rules ---

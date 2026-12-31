@@ -37,8 +37,29 @@ class MfaDisableRequest(BaseModel):
     code: str = Field(min_length=6, max_length=24)
 
 
+def _get_mfa_encryption_key() -> str | None:
+    """Get MFA encryption key if configured and valid.
+
+    Returns the key string if valid, None if not configured or invalid.
+    Does not raise exceptions - used for health checks at startup.
+    """
+    key = os.getenv("MFA_ENCRYPTION_KEY", "").strip()
+    if not key:
+        return None
+    try:
+        Fernet(key.encode("ascii"))
+        return key
+    except (ValueError, UnicodeEncodeError):
+        return None
+
+
 def _mfa_fernet() -> Fernet:
-    key = (os.getenv("MFA_ENCRYPTION_KEY") or os.getenv("OUTBOX_ENCRYPTION_KEY") or "").strip()
+    """Get Fernet cipher for MFA encryption.
+
+    Raises HTTPException 503 if key is not configured or invalid.
+    Use this for actual MFA operations that require encryption.
+    """
+    key = os.getenv("MFA_ENCRYPTION_KEY", "").strip()
     if not key:
         raise HTTPException(
             status_code=503,
@@ -115,12 +136,15 @@ def enroll_mfa(request: Request, db: Session = Depends(get_db), user: User = Dep
     cipher = _mfa_fernet()
     secret_b32 = generate_totp_secret()
     user.mfa_secret_encrypted = cipher.encrypt(secret_b32.encode("ascii")).decode("ascii")
-    db.commit()
     issuer = "SmartSpend AI"
     label = quote(f"{issuer}:{user.email}")
     uri = f"otpauth://totp/{label}?secret={secret_b32}&issuer={quote(issuer)}&digits=6&period=30"
-    log_security_event("auth.mfa.enroll_started", user_id=user.id, ip_address=request_ip(request), db=db)
-    db.commit()
+    try:
+        log_security_event("auth.mfa.enroll_started", user_id=user.id, ip_address=request_ip(request), db=db, required=True)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to record security audit")
     return {
         "secret": secret_b32,
         "otpauth_uri": uri,
@@ -153,8 +177,12 @@ def confirm_mfa(data: MfaConfirmRequest, request: Request, db: Session = Depends
         subject=subj, body=text_body, html_body=html_body,
         idempotency_key=f"mfa-enabled:{user.id}:{int(time.time())}",
     )
-    log_security_event("auth.mfa.enabled", user_id=user.id, ip_address=request_ip(request), db=db)
-    db.commit()
+    try:
+        log_security_event("auth.mfa.enabled", user_id=user.id, ip_address=request_ip(request), db=db, required=True)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to record security audit")
     return {
         "mfa_enabled": True,
         "recovery_codes": recovery_codes,
@@ -185,6 +213,10 @@ def disable_mfa(data: MfaDisableRequest, request: Request, db: Session = Depends
         subject=subj, body=text_body, html_body=html_body,
         idempotency_key=f"mfa-disabled:{user.id}:{int(time.time())}",
     )
-    log_security_event("auth.mfa.disabled", user_id=user.id, ip_address=request_ip(request), db=db)
-    db.commit()
+    try:
+        log_security_event("auth.mfa.disabled", user_id=user.id, ip_address=request_ip(request), db=db, required=True)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to record security audit")
     return {"mfa_enabled": False, "message": "Two-factor authentication disabled. Sign in again."}

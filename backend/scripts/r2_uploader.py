@@ -259,65 +259,26 @@ def validate_r2_credentials(
         ) from exc
     except Exception as exc:
         raise R2CredentialError(
-            "Unexpected error validating R2 credentials: {exc}".format(exc)
-        ) from exc
-    try:
-        # Configure botocore with TLS and user-agent
-        config = Config(
-            retries={"max_attempts": 0},  # We handle retries ourselves
-            user_agent_extra=USER_AGENT,
-            # TLS is enforced on the boto3.client() call below (verify=True).
-        )
-
-        s3 = boto3.client(
-            "s3",
-            endpoint_url="https://{account_id}.r2.cloudflarestorage.com".format(
-                account_id=account_id
-            ),
-            aws_access_key_id=access_key_id,
-            aws_secret_access_key=secret_access_key,
-            config=config,
-        )
-
-        # Head bucket operation - lightweight validation
-        s3.head_bucket(Bucket=bucket)
-        logger.info(
-            "R2 credentials validated: account=%s, bucket=%s", account_id, bucket
-        )
-
-        return {
-            "account_id": account_id,
-            "bucket": bucket,
-            "endpoint": "https://{account_id}.r2.cloudflarestorage.com".format(
-                account_id=account_id
-            ),
-        }
-
-    except ClientError as exc:
-        error_code = exc.response["Error"]["Code"]
-        if error_code in {"AccessDenied", "403"}:
-            raise R2CredentialError(
-                "R2 access denied: check credentials and bucket policy. "
-                "Bucket must be private (no public access)."
-            ) from exc
-        elif error_code == "NotFound":
-            raise R2CredentialError(
-                "R2 bucket not found: {bucket}. Verify bucket name and account ID.".format(
-                    bucket=bucket
-                )
-            ) from exc
-        else:
-            raise R2CredentialError(
-                "R2 credential validation failed: {exc}".format(exc=exc)
-            ) from exc
-    except EndpointConnectionError as exc:
-        raise R2CredentialError(
-            "Cannot connect to R2 endpoint. Verify account ID and network connectivity."
-        ) from exc
-    except Exception as exc:
-        raise R2CredentialError(
             "Unexpected error validating R2 credentials: {exc}".format(exc=exc)
         ) from exc
+
+
+def _resolve_r2_keys(r2_config: Dict[str, Any]) -> Tuple[str, str]:
+    """Resolve R2 keys from the config dict, falling back to env vars.
+
+    Configs built for display/logging may carry redacted placeholders;
+    never pass those (or empty strings) to boto3 — fall back to the
+    CLOUDFLARE_R2_* environment variables instead.
+    """
+    def _pick(value: Any, env_name: str) -> str:
+        if value and value != "***redacted***":
+            return str(value)
+        return os.getenv(env_name, "")
+
+    return (
+        _pick(r2_config.get("access_key_id"), "CLOUDFLARE_R2_ACCESS_KEY_ID"),
+        _pick(r2_config.get("secret_access_key"), "CLOUDFLARE_R2_SECRET_ACCESS_KEY"),
+    )
 
 
 def get_object_key(backup_id: str, timestamp_utc: str) -> str:
@@ -361,9 +322,20 @@ def verify_encrypted_backup(
             exit_code=1,
         )
 
-    # Read and verify magic header
+    # Read the whole file once (streaming header reads must stay inside the
+    # `with` block; reading after close raises ValueError on a valid backup).
+    import struct
+
+    sha256 = hashlib.sha256()
     with open(encrypted_path, "rb") as f:
-        header = f.read(4)
+        content = f.read()
+    sha256.update(content)
+    checksum = sha256.hexdigest()
+
+    if len(content) < 34:
+        raise R2Error("Encrypted file truncated: incomplete header.", exit_code=1)
+
+    header = content[:4]
     if header != b"SSEB":
         raise R2Error(
             "Invalid encrypted backup format: bad magic header {header_hex}. Expected 'SSEB'.".format(
@@ -372,10 +344,7 @@ def verify_encrypted_backup(
             exit_code=1,
         )
 
-    # Read format version
-    import struct
-    version_bytes = f.read(2)
-    version = struct.unpack("!H", version_bytes)[0]
+    version = struct.unpack("!H", content[4:6])[0]
     if version != 1:
         raise R2Error(
             "Unsupported encryption format version: {version}. Only version 1 is supported.".format(
@@ -384,12 +353,9 @@ def verify_encrypted_backup(
             exit_code=1,
         )
 
-    # Read backup ID from header (bytes 6-22)
-    backup_id_bytes = f.read(16)
-    # Read nonce (bytes 22-34)
-    nonce = f.read(12)
-    # Rest is ciphertext + tag
-    remaining = f.read()
+    backup_id_bytes = content[6:22]
+    nonce = content[22:34]
+    remaining = content[34:]
 
     if len(remaining) < 16:
         raise R2Error(
@@ -399,12 +365,15 @@ def verify_encrypted_backup(
     ciphertext = remaining[:-16]
     tag = remaining[-16:]
 
-    # Compute SHA-256 of the entire encrypted file
-    sha256 = hashlib.sha256()
-    with open(encrypted_path, "rb") as f:
-        while chunk := f.read(65536):
-            sha256.update(chunk)
-    checksum = sha256.hexdigest()
+    # The documented contract includes backup-id verification: the embedded
+    # 16-byte AAD prefix must match the expected backup id.
+    if expected_backup_id:
+        expected_prefix = expected_backup_id.encode("utf-8")[:16].ljust(16, b"\x00")
+        if backup_id_bytes != expected_prefix:
+            raise R2Error(
+                "Backup ID mismatch: encrypted backup does not match expected backup_id.",
+                exit_code=1,
+            )
 
     return {
         "size_bytes": size_bytes,
@@ -438,10 +407,11 @@ def upload_to_r2(
     """
     import boto3
 
-    endpoint_url = r2_config["endpoint"]
+    endpoint_url = r2_config.get("endpoint") or R2_ENDPOINT_TEMPLATE.format(
+        account_id=r2_config.get("account_id", "")
+    )
     bucket = r2_config["bucket"]
-    access_key_id = r2_config.get("access_key_id", "")
-    secret_access_key = r2_config.get("secret_access_key", "")
+    access_key_id, secret_access_key = _resolve_r2_keys(r2_config)
 
     # Configure with least-privilege: write only
     config = Config(
@@ -629,10 +599,12 @@ def create_r2_uploader(app_env: Optional[str] = None) -> Optional[Dict[str, Any]
         return {
             "account_id": account_id,
             "bucket": bucket,
-            "endpoint": "https://{account_id}.r2.cloudflarestorage.com".format(
-                account_id=account_id
-            ),
-            # Values redacted for safety - passed explicitly when needed
+            "endpoint": validated["endpoint"],
+            # Internal use only (passed to boto3 by upload/download helpers);
+            # never logged. Omitting these previously forced empty-string
+            # credentials on every upload from this factory.
+            "access_key_id": access_key,
+            "secret_access_key": secret_key,
         }
     except R2CredentialError as exc:
         logger.warning("R2 credential validation failed: %s", exc)
@@ -711,12 +683,16 @@ def upload_encrypted_backup_to_r2(
         download_path = Path(tmpdir) / "downloaded_backup.enc"
         try:
             # Download the object for integrity verification
+            dl_access_key, dl_secret_key = _resolve_r2_keys(r2_config)
             s3_download = boto3.client(
                 "s3",
-                endpoint_url=r2_config["endpoint"],
-                aws_access_key_id=r2_config.get("access_key_id", ""),
-                aws_secret_access_key=r2_config.get("secret_access_key", ""),
+                endpoint_url=r2_config.get("endpoint") or R2_ENDPOINT_TEMPLATE.format(
+                    account_id=r2_config.get("account_id", "")
+                ),
+                aws_access_key_id=dl_access_key,
+                aws_secret_access_key=dl_secret_key,
                 config=__import__("botocore").config.Config(retries={"max_attempts": 0}),
+                verify=True,
             )
             s3_download.download_file(
                 r2_config["bucket"],
@@ -912,6 +888,7 @@ def main() -> int:
                 r2_config={
                     "account_id": account_id,
                     "bucket": bucket,
+                    "endpoint": R2_ENDPOINT_TEMPLATE.format(account_id=account_id),
                     "access_key_id": access_key,
                     "secret_access_key": secret_key,
                 },

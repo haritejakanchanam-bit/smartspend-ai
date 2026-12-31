@@ -125,11 +125,9 @@ def die(msg: str, code: int = 1) -> None:
 
 
 def verify_ci_environment() -> None:
-    """Verify we are running in GitHub Actions CI environment."""
-    ci = os.getenv("CI", "").strip().lower()
-    github_actions = os.getenv("GITHUB_ACTIONS", "").strip().lower()
-    if ci != "true" and github_actions != "true":
-        die("This script only runs in GitHub Actions CI (CI=true, GITHUB_ACTIONS=true)")
+    """Verify we are running inside the ephemeral GitHub Actions CI environment."""
+    if os.getenv("GITHUB_ACTIONS", "").strip().lower() != "true":
+        die("This script only runs inside GitHub Actions CI (GITHUB_ACTIONS=true)")
 
 
 def verify_database_identity(engine: Engine) -> dict[str, Any]:
@@ -162,7 +160,8 @@ def verify_database_empty(engine: Engine) -> None:
     """Verify the target schema is genuinely empty (no tables)."""
     with engine.connect() as conn:
         insp = inspect(conn)
-        tables = insp.get_table_names(schema="public")
+        schema = "public" if getattr(conn.dialect, "name", "") == "postgresql" else None
+        tables = insp.get_table_names(schema=schema)
         if tables:
             die(f"Database is not empty: {len(tables)} table(s) exist: {', '.join(tables)}")
         log("Database verified empty (no tables in public schema)")
@@ -193,14 +192,18 @@ def discover_migrations() -> list[dict[str, Any]]:
 
 
 def ensure_ledger_table(conn) -> None:
-    """Create schema_migrations table if it doesn't exist."""
-    conn.exec_driver_sql("""
+    """Create schema_migrations table if it doesn't exist (dialect-aware for isolated tests)."""
+    if getattr(conn.dialect, "name", "") == "postgresql":
+        timestamp_column = "applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"
+    else:
+        timestamp_column = "applied_at TEXT NOT NULL DEFAULT (datetime('now'))"
+    conn.exec_driver_sql(f"""
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version VARCHAR(80) PRIMARY KEY,
             checksum VARCHAR(64) NOT NULL,
             source VARCHAR(24) NOT NULL DEFAULT 'migration',
             covered_through INTEGER NOT NULL DEFAULT 0,
-            applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            {timestamp_column}
         )
     """)
 
@@ -293,8 +296,10 @@ def execute_migrations(engine: Engine, migrations: list[dict]) -> list[str]:
                     # The actual psycopg connection is at dbapi_connection
                     raw_conn = conn.connection.dbapi_connection
                     cursor = raw_conn.cursor()
+                    # Stay inside the surrounding SQLAlchemy transaction so a
+                    # failure rolls back atomically.
                     cursor.execute(sql)
-                    raw_conn.commit()
+                    cursor.close()
                 else:
                     conn.exec_driver_sql(sql)
 

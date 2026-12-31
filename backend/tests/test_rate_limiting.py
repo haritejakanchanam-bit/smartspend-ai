@@ -90,6 +90,77 @@ class RateLimitingTests(unittest.TestCase):
                 else:
                     os.environ[key] = value
 
+    def test_redis_connection_error_is_fail_closed(self):
+        """A Redis ConnectionError during enforce() results in 503, not a silent pass."""
+        class ConnectionErrorBackend:
+            def increment(self, key, window_seconds):
+                import redis
+                raise redis.exceptions.ConnectionError("Connection refused")
+
+        limiter = RateLimiter(ConnectionErrorBackend())
+        with self.assertRaises(HTTPException) as ctx:
+            limiter.enforce("login", "person@example.test", 5, 60)
+        self.assertEqual(ctx.exception.status_code, 503)
+        self.assertIn("Retry-After", ctx.exception.headers)
+
+    def test_verify_available_handles_connection_error(self):
+        """verify_available() wraps Redis ping() ConnectionError into a clean RuntimeError."""
+        class FailingPingBackend:
+            def ping(self):
+                import redis
+                raise redis.exceptions.ConnectionError("Connection refused")
+
+        limiter = RateLimiter(FailingPingBackend())
+        with self.assertRaises(RuntimeError) as ctx:
+            limiter.verify_available()
+        self.assertIn("health check failed", str(ctx.exception))
+
+    def test_verify_available_handles_false_ping(self):
+        """verify_available() raises when ping() returns False."""
+        class FalsePingBackend:
+            def ping(self):
+                return False
+
+        limiter = RateLimiter(FalsePingBackend())
+        with self.assertRaises(RuntimeError) as ctx:
+            limiter.verify_available()
+        self.assertIn("did not respond", str(ctx.exception))
+
+    def test_verify_available_passes_when_redis_responds(self):
+        """verify_available() passes when Redis ping() returns True."""
+        class HealthyPingBackend:
+            def ping(self):
+                return True
+
+        limiter = RateLimiter(HealthyPingBackend())
+        # Should not raise
+        limiter.verify_available()
+
+    def test_redis_outage_then_recovery(self):
+        """Rate limiter transitions from unavailable to available after recovery."""
+        state = {"available": False}
+
+        class StatefulBackend:
+            def increment(self, key, window_seconds):
+                if not state["available"]:
+                    import redis
+                    raise redis.exceptions.ConnectionError("Connection refused")
+                state["counts"][key] = state["counts"].get(key, 0) + 1
+                return state["counts"][key], window_seconds
+
+        state["counts"] = {}
+        limiter = RateLimiter(StatefulBackend())
+
+        # While Redis is down, enforcement fails closed with 503
+        with self.assertRaises(HTTPException) as ctx:
+            limiter.enforce("login", "person@example.test", 5, 60)
+        self.assertEqual(ctx.exception.status_code, 503)
+
+        # After recovery, enforcement works normally
+        state["available"] = True
+        limiter.enforce("login", "person@example.test", 5, 60)  # should not raise
+        limiter.enforce("login", "person@example.test", 5, 60)  # should not raise
+
 
 if __name__ == "__main__":
     unittest.main()

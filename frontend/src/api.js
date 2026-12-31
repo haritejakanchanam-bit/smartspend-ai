@@ -1,9 +1,23 @@
 
-const configuredApiRoot = import.meta.env.VITE_API_BASE_URL?.trim();
-const API_ROOT = (
-  configuredApiRoot ||
-  (import.meta.env.DEV ? "http://localhost:8000" : "")
-).replace(/\/+$/, "");
+/**
+ * Resolve the API base URL from the environment.
+ *
+ * VITE_API_BASE_URL must be explicitly configured for every environment:
+ *   - development: http://127.0.0.1:8011  (frontend/.env.development.local)
+ *   - staging:     https://smartspend-api-staging.onrender.com  (Netlify env var)
+ *   - production:  https://api.smartspend.ai                        (Netlify env var)
+ *
+ * The function never falls back to localhost or staging: when
+ * VITE_API_BASE_URL is unset it returns an empty string, and
+ * apiRequest/getCsrfToken then fail fast with a clear error instead of
+ * silently connecting to the wrong origin.
+ */
+export function getApiBaseUrl(env) {
+  const raw = env.VITE_API_BASE_URL?.trim();
+  return raw ? raw.replace(/\/+$/, '') : '';
+}
+
+export const API_ROOT = getApiBaseUrl(import.meta.env);
 
 export function clearCsrfToken() {
   // CSRF tokens are fetched fresh for each unsafe request.

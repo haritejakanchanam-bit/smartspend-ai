@@ -13,11 +13,14 @@ Implements a versioned encrypted backup format with:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import struct
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
+
+logger = logging.getLogger("backup_encryption")
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.exceptions import InvalidTag
@@ -512,15 +515,6 @@ def decrypt_restore_file(
         if output_path.exists():
             output_path.unlink(missing_ok=True)
         raise BackupError(f"Failed to write decrypted output: {exc}") from exc
-
-
-# ============================================================
-# Logging
-# ============================================================
-
-import logging
-
-logger = logging.getLogger("backup_encryption")
 
 
 # ============================================================

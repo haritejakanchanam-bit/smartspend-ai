@@ -97,7 +97,7 @@ def initialize_empty_database(
             # 2. Execute migrations 001-012 using the official migration runner.
             #    This will:
             #    - create the pgcrypto extension, database roles, RLS policies,
-            #      and SECURITY DEFINER auth functions (including auth_find_user_by_email)
+            #      and SECURITY DEFINER functions (including auth_find_user_by_email)
             #    - populate the schema_migrations ledger with accurate checksums
             #    - skip migrations already recorded in the ledger
             #    - raise a clear error if a migration's checksum disagrees

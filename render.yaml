@@ -22,9 +22,7 @@ services:
           property: connectionString
 
       - key: FRONTEND_ORIGINS
-        sync: false
-        # Format: "https://app.smartspend.ai" (exact origin, no wildcard)
-        # Must use HTTPS in staging/production
+        value: "https://app.smartspend.ai"
 
       - key: JWT_SECRET_KEY
         generateValue: true
@@ -34,8 +32,10 @@ services:
         # generateValue will NOT override it. This ensures session persistence across deploys.
 
       - key: REDIS_URL
-        sync: false
-        # Render injects via Valkey service secret
+        fromService:
+          type: keyvalue
+          name: smartspend-redis
+          property: connectionString
 
       - key: PRIVACY_CONTACT_EMAIL
         sync: false
@@ -69,12 +69,17 @@ services:
         # App-specific password from email provider
 
       - key: OUTBOX_ENCRYPTION_KEY
-        generateValue: true
         # Fernet key for encrypting email outbox
+        # IMPORTANT: Render's generateValue does NOT produce valid Fernet keys.
+        # Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+        # Set this value manually in Render dashboard before first deploy.
+        # If email is not configured (EMAIL_PROVIDER not set), this can be left empty.
+        sync: false
 
       - key: MFA_ENCRYPTION_KEY
-        generateValue: true
         # Fernet key for encrypting MFA secrets
+        # Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+        sync: false
 
       - key: JWT_ACCESS_TOKEN_MINUTES
         value: "60"

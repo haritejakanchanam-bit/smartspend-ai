@@ -106,15 +106,23 @@ jobs:
         run: pytest -v --tb=short
         env:
           PYTHONPATH: .
+          # Explicit opt-in for the ephemeral GitHub Actions PostgreSQL service ONLY.
+          SMARTSPEND_CI_PG_TESTS: "1"
+          SMARTSPEND_PG_INTEGRATION: "1"
+          ADMIN_DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          RLS_TEST_DATABASE_URL: postgresql://smartspend_rls_test:temporary_test_password@localhost:5432/smartspend_test
 
-      - name: Run PostgreSQL integration tests
+      - name: Run PostgreSQL integration tests (ephemeral CI service)
         working-directory: backend
         run: python -m scripts.run_pg_integration_tests
+        env:
+          SMARTSPEND_PG_INTEGRATION: "1"
+          ADMIN_DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          RLS_TEST_DATABASE_URL: postgresql://smartspend_rls_test:temporary_test_password@localhost:5432/smartspend_test
 
       - name: pip-audit (dependencies)
         working-directory: backend
         run: pip-audit --desc
-        continue-on-error: true
 
       - name: pip check
         working-directory: backend
@@ -344,12 +352,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build backend Docker image
-        working-directory: backend
         run: |
-          docker build -t smartspend-backend:test .
+          docker build -t smartspend-backend:test -f backend/Dockerfile .
 
       - name: Docker image smoke test
-        working-directory: backend
         run: |
           docker run --rm -d --name smoke-test -p 8000:8000 \
             -e APP_ENV=test \
@@ -414,12 +420,12 @@ jobs:
       - name: Validate migration ordering and checksums
         working-directory: backend
         run: |
-          python -m scripts.migrate --validate --target staging
+          python -m scripts.migrate --validate
 
       - name: Run migration dry-run
         working-directory: backend
         run: |
-          python -m scripts.migrate --dry-run --target staging
+          python -m scripts.migrate --dry-run
 
       - name: Test bootstrap safety
         working-directory: backend

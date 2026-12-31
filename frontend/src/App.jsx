@@ -38,6 +38,7 @@ import {
   Gift,
   HandCoins,
   FileText,
+  Menu,
 } from "lucide-react";
 
 /* =========================================================
@@ -116,6 +117,7 @@ function App() {
   ========================================================= */
 
   const [activePage, setActivePage] = useState("Dashboard");
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [notice, setNotice] = useState(null);
   const [authUser, setAuthUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
@@ -393,6 +395,7 @@ function App() {
 
   const navigate = (page) => {
     setActivePage(page);
+    setMobileSidebarOpen(false);
     window.scrollTo({
       top: 0,
       behavior: "smooth",
@@ -733,9 +736,9 @@ function App() {
      LOGOUT
   ========================================================= */
 
-  const logout = () => {
-    apiRequest("/auth/logout", { method: "POST" }).catch(() => {});
+  const clearSessionLocally = () => {
     setAuthUser(null);
+    setAuthMode("login");
     setExpenses([]);
     setIncomeTransactions([]);
     setExpenseCategories([]);
@@ -743,8 +746,27 @@ function App() {
     setMonthlyBudget(0);
     setSavingsGoal(DEFAULT_SAVINGS_GOAL);
     setSelectedCategory(null);
+    setMobileSidebarOpen(false);
+  };
+
+  const logout = () => {
+    apiRequest("/auth/logout", { method: "POST" }).catch(() => {});
+    clearSessionLocally();
     showNotice("You have signed out.");
   };
+
+  // api.js dispatches this on any non-auth 401 (expired/invalidated
+  // session). Clear local state only — calling the logout API here would
+  // 401 again and loop. Returning to the auth screen is the safe response.
+  useEffect(() => {
+    const onSessionExpired = () => {
+      clearSessionLocally();
+      showNotice("Your session has expired. Please sign in again.", "error");
+    };
+    window.addEventListener("smartspend:session-expired", onSessionExpired);
+    return () => window.removeEventListener("smartspend:session-expired", onSessionExpired);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const loadCategoryTransactions = async (period = categoryFilter, page = 0, search = categorySearch) => {
     if (!selectedCategory) return;
@@ -824,7 +846,7 @@ function App() {
           SIDEBAR
       ===================================================== */}
 
-      <aside className="sidebar">
+      <aside className={`sidebar${mobileSidebarOpen ? " mobile-open" : ""}`}>
 
         <div className="brand">
           <div className="brand-icon">
@@ -845,6 +867,7 @@ function App() {
           <NavItem
             icon={<LayoutDashboard size={18} />}
             label="Dashboard"
+            testId="nav-dashboard"
             active={activePage === "Dashboard"}
             onClick={() => navigate("Dashboard")}
           />
@@ -852,6 +875,7 @@ function App() {
           <NavItem
             icon={<Receipt size={18} />}
             label="My Spending"
+            testId="nav-expenses"
             active={activePage === "Expenses"}
             onClick={() => navigate("Expenses")}
           />
@@ -859,6 +883,7 @@ function App() {
           <NavItem
             icon={<LineChart size={18} />}
             label="Charts & Totals"
+            testId="nav-analytics"
             active={activePage === "Analytics"}
             onClick={() => navigate("Analytics")}
           />
@@ -866,6 +891,7 @@ function App() {
           <NavItem
             icon={<Sparkles size={18} />}
             label="Helpful Tips"
+            testId="nav-ai-insights"
             badge="Tips"
             active={activePage === "AI Insights"}
             onClick={() => navigate("AI Insights")}
@@ -874,6 +900,7 @@ function App() {
           <NavItem
             icon={<Target size={18} />}
             label="Spending Limit"
+            testId="nav-budget"
             active={activePage === "Budget"}
             onClick={() => navigate("Budget")}
           />
@@ -881,6 +908,7 @@ function App() {
           <NavItem
             icon={<Trophy size={18} />}
             label="Savings Goal"
+            testId="nav-savings-goals"
             active={activePage === "Savings Goals"}
             onClick={() => navigate("Savings Goals")}
           />
@@ -888,6 +916,7 @@ function App() {
           <NavItem
             icon={<FileText size={18} />}
             label="Tax"
+            testId="nav-tax"
             active={activePage === "Tax"}
             onClick={() => navigate("Tax")}
           />
@@ -899,6 +928,7 @@ function App() {
           <NavItem
             icon={<Settings size={18} />}
             label="Settings"
+            testId="nav-settings"
             active={activePage === "Settings"}
             onClick={() => navigate("Settings")}
           />
@@ -915,6 +945,14 @@ function App() {
 
       </aside>
 
+      {/* Sibling overlay (outside the transformed aside, so `position: fixed`
+          is relative to the viewport and it never covers sidebar controls) */}
+      <div
+        className={`mobile-sidebar-overlay${mobileSidebarOpen ? " open" : ""}`}
+        aria-hidden="true"
+        onClick={() => setMobileSidebarOpen(false)}
+      />
+
       {/* =====================================================
           MAIN CONTENT
       ===================================================== */}
@@ -926,6 +964,17 @@ function App() {
         <header className="top-header">
 
           <div className="header-left">
+            <button
+              type="button"
+              className="menu-toggle"
+              data-testid="menu-button"
+              aria-label={mobileSidebarOpen ? "Close menu" : "Open menu"}
+              aria-expanded={mobileSidebarOpen}
+              onClick={() => setMobileSidebarOpen((open) => !open)}
+            >
+              <Menu size={20} />
+            </button>
+
             <div className="welcome">
               <span className="welcome-text">Welcome back, {authUser.name}</span>
               <span className="live-status-pill">
@@ -940,7 +989,9 @@ function App() {
 
           <div className="header-right">
             <button
+              type="button"
               className="primary-button quick-add-btn"
+              data-testid="add-spending-button"
               onClick={openAddExpense}
             >
               <Plus size={16} />
@@ -1390,6 +1441,7 @@ function NavItem({
   active,
   onClick,
   badge,
+  testId,
 }) {
   return (
     <button
@@ -1397,6 +1449,7 @@ function NavItem({
         active ? "active" : ""
       }`}
       onClick={onClick}
+      data-testid={testId}
     >
       <span className="nav-icon">
         {icon}
@@ -1891,7 +1944,7 @@ function SpendingOverview({
       <div className="category-legend">
 
         {categories.map((category, index) => (
-          <button className="legend-row category-legend-button" type="button" key={category.id} onClick={() => onOpenCategory(category)} title={`Open ${category.name} details`}>
+          <button className="legend-row category-legend-button" type="button" key={category.id} onClick={() => onOpenCategory(category)} title={`Open ${category.name} details`} aria-label={`Open ${category.name} details`}>
 
             <div className="legend-name">
 

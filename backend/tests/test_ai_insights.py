@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import unittest
+import urllib.error
 from unittest import mock
 
 # CRITICAL: Set environment variables BEFORE importing backend.app modules.
@@ -253,6 +254,97 @@ class AIInsightsTests(unittest.TestCase):
             res = get_gemini_insights(self.req)
             self.assertEqual(res.source, "rules_fallback")
             self.assertGreater(len(res.suggestions), 0)
+
+    @mock.patch("urllib.request.urlopen")
+    def test_gemini_api_transient_503_retries_then_succeeds(self, mock_urlopen):
+        """Transient 503 is retried and succeeds on the second attempt."""
+        call_count = {"n": 0}
+
+        def side_effect(*args, **kwargs):
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                raise urllib.error.HTTPError(
+                    url="http://test", code=503, msg="Service Unavailable", hdrs={}, fp=None
+                )
+            mock_resp = mock.MagicMock()
+            mock_resp.status = 200
+            mock_resp.read.return_value = json.dumps({
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"text": '["Retry succeeded tip"]'}
+                            ]
+                        }
+                    }
+                ]
+            }).encode("utf-8")
+            mock_resp.__enter__.return_value = mock_resp
+            return mock_resp
+
+        mock_urlopen.side_effect = side_effect
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            with mock.patch("time.sleep"):  # speed up test
+                res = get_gemini_insights(self.req)
+        self.assertEqual(res.source, "gemini")
+        self.assertEqual(res.suggestions, ["Retry succeeded tip"])
+        self.assertEqual(call_count["n"], 2)
+
+    @mock.patch("urllib.request.urlopen")
+    def test_gemini_api_transient_503_retries_exhausted_then_fallback(self, mock_urlopen):
+        """Transient 503 retries MAX_GEMINI_RETRIES times then falls back to rules."""
+        call_count = {"n": 0}
+
+        def side_effect(*args, **kwargs):
+            call_count["n"] += 1
+            raise urllib.error.HTTPError(
+                url="http://test", code=503, msg="Service Unavailable", hdrs={}, fp=None
+            )
+
+        mock_urlopen.side_effect = side_effect
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            with mock.patch("time.sleep"):
+                res = get_gemini_insights(self.req)
+        self.assertEqual(res.source, "rules_fallback")
+        self.assertEqual(call_count["n"], 2)  # MAX_GEMINI_RETRIES
+
+    @mock.patch("urllib.request.urlopen")
+    def test_gemini_api_403_not_retried(self, mock_urlopen):
+        """403 (invalid key) is not retried — falls back immediately."""
+        call_count = {"n": 0}
+
+        def side_effect(*args, **kwargs):
+            call_count["n"] += 1
+            raise urllib.error.HTTPError(
+                url="http://test", code=403, msg="Forbidden", hdrs={}, fp=None
+            )
+
+        mock_urlopen.side_effect = side_effect
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "invalid-key"}):
+            with mock.patch("time.sleep"):
+                res = get_gemini_insights(self.req)
+        self.assertEqual(res.source, "rules_fallback")
+        self.assertEqual(call_count["n"], 1)  # Not retried
+
+    @mock.patch("urllib.request.urlopen")
+    def test_gemini_api_network_timeout_retries_then_fallback(self, mock_urlopen):
+        """Network timeout is retried then falls back after exhaustion."""
+        call_count = {"n": 0}
+
+        def side_effect(*args, **kwargs):
+            call_count["n"] += 1
+            raise urllib.error.URLError("timed out")
+
+        mock_urlopen.side_effect = side_effect
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-key"}):
+            with mock.patch("time.sleep"):
+                res = get_gemini_insights(self.req)
+        self.assertEqual(res.source, "rules_fallback")
+        self.assertEqual(call_count["n"], 2)  # MAX_GEMINI_RETRIES
 
 
 def fake_sender(*args):

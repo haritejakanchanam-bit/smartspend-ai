@@ -340,6 +340,9 @@ def register(
         else:
             raw_token = None
 
+    # Commit the user creation before email verification
+    db.commit()
+
     if raw_token:
         # Queue email with the raw token
         base = os.getenv("FRONTEND_PUBLIC_URL", "").strip().rstrip("/")

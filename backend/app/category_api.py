@@ -310,6 +310,10 @@ def update_transaction(kind: Literal["expense", "income"], transaction_id: int, 
         assignments.append(f"{key}=:{key}")
         if key == "transaction_date" and isinstance(value, date):
             value = value.isoformat()
+        if key == "amount" and isinstance(value, Decimal):
+            # Raw SQL parameter binding: sqlite3 cannot bind Decimal
+            # (psycopg2 can). Format like create_transaction does.
+            value = format(value, ".2f")
         params[key] = value.strip() if isinstance(value, str) and key == "description" else value
     assignments.append("updated_at=CURRENT_TIMESTAMP")
     db.execute(text(f"UPDATE {table} SET {','.join(assignments)} WHERE id=:id AND user_id=:uid"), params)

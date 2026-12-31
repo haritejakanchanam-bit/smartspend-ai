@@ -11,6 +11,8 @@ from pathlib import Path
 
 from sqlalchemy import inspect, select
 
+from scripts.db_safety import DatabaseSafetyError, validate_staging_database_name
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS_DIR = ROOT / "migrations"
@@ -74,30 +76,45 @@ def strip_transaction_wrappers(sql: str) -> str:
     return "\n".join(lines)
 
 
-def apply_pending(engine, *, directory: Path = MIGRATIONS_DIR):
+def apply_pending(engine, *, directory: Path = MIGRATIONS_DIR, connection: object = None):
     if os.getenv("APP_ENV", "").strip().lower() != "staging":
         raise RuntimeError("Migration writes are permitted only with APP_ENV=staging")
     if os.getenv("SMARTSPEND_MIGRATION_TARGET", "").strip().lower() != "staging":
         raise RuntimeError("Set SMARTSPEND_MIGRATION_TARGET=staging after verifying the target privately")
+    if engine.dialect.name == "postgresql":
+        if connection is not None:
+            db_name = connection.exec_driver_sql("SELECT current_database()").scalar()
+        else:
+            with engine.connect() as check_conn:
+                db_name = check_conn.exec_driver_sql("SELECT current_database()").scalar()
+        try:
+            validate_staging_database_name(db_name)
+        except DatabaseSafetyError as exc:
+            raise RuntimeError(str(exc)) from exc
     migrations = discover_migrations(directory)
     applied_versions = []
     for migration in migrations:
-        with engine.begin() as connection:
-            if connection.dialect.name == "postgresql":
-                connection.exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('smartspend:migrations'))")
-            status = plan(connection, migrations)
-            if status["blocked"]:
-                raise RuntimeError(status["blocked"])
-            state = next(item["state"] for item in status["items"] if item["version"] == migration["version"])
-            if state != "pending":
-                continue
-            connection.exec_driver_sql(strip_transaction_wrappers(migration["sql"]))
-            from app.models.schema_migration import SchemaMigration
-            connection.execute(SchemaMigration.__table__.insert().values(
-                version=migration["version"], checksum=migration["checksum"],
-                source="migration", covered_through=0,
-            ))
-            applied_versions.append(migration["version"])
+        if connection is not None:
+            conn = connection
+            if conn.dialect.name == "postgresql":
+                conn.exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('smartspend:migrations'))")
+        else:
+            with engine.begin() as conn:
+                if conn.dialect.name == "postgresql":
+                    conn.exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('smartspend:migrations'))")
+        status = plan(conn, migrations)
+        if status["blocked"]:
+            raise RuntimeError(status["blocked"])
+        state = next(item["state"] for item in status["items"] if item["version"] == migration["version"])
+        if state != "pending":
+            continue
+        conn.exec_driver_sql(strip_transaction_wrappers(migration["sql"]))
+        from app.models.schema_migration import SchemaMigration
+        conn.execute(SchemaMigration.__table__.insert().values(
+            version=migration["version"], checksum=migration["checksum"],
+            source="migration", covered_through=0,
+        ))
+        applied_versions.append(migration["version"])
     return applied_versions
 
 
@@ -131,6 +148,8 @@ def main(argv=None) -> int:
             raise RuntimeError("Pass --target staging; production targets are not accepted")
         if os.getenv("APP_ENV", "").strip().lower() != "staging":
             raise RuntimeError("Set APP_ENV=staging; production mode is not accepted by this migration runner")
+        if engine.dialect.name == "postgresql":
+            validate_staging_database_name(database_name)
         if not args.yes:
             confirmation = input(f"Type STAGING::{database_name} to apply the listed pending migrations: ").strip()
             if confirmation != f"STAGING::{database_name}":

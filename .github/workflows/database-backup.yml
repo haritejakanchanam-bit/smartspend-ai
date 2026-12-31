@@ -106,6 +106,11 @@ jobs:
             --database-url "${DATABASE_URL}" \
             --pg-dump-path "$(which pg_dump)" \
             --pg-restore-path "$(which pg_restore)"
+          backup_exit=$?
+          if [ "$backup_exit" -ne 0 ]; then
+            echo "::error::Backup script exited with code $backup_exit"
+            exit $backup_exit
+          fi
 
       # -------------------------------------------------------
       # 3.5 Verify encrypted backup exists before R2 upload
@@ -120,6 +125,11 @@ jobs:
         run: |
           cd backend
           python -c "import glob, os, sys, json; sys.path.insert(0, '.'); meta_files = glob.glob('backups/*.json'); sys.exit(1) if not meta_files else None; latest_meta = max(meta_files, key=os.path.getmtime); print('Metadata file:', latest_meta); import json; with open(latest_meta) as f: metadata = json.load(f); print('Backup ID:', metadata['backup_id']); print('Size:', metadata['size_bytes'], 'bytes'); print('SHA256:', metadata['sha256']); print('TOC entries:', metadata['toc_entries_count']); print('Encryption:', metadata['encryption']['enabled']); print('Integrity verified:', metadata['integrity']['verified'])"
+          integrity_exit=$?
+          if [ "$integrity_exit" -ne 0 ]; then
+            echo "::error::Backup integrity verification failed with exit code $integrity_exit"
+            exit $integrity_exit
+          fi
 
       # -------------------------------------------------------
       # 4. Upload encrypted backup to R2
@@ -134,9 +144,13 @@ jobs:
           CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
         run: |
           cd backend
-          # Run the R2 uploader in full mode
-          python -m scripts.r2_uploader --mode full --encrypted "backups/*.enc" \
-            || exit 1
+          # Run the R2 uploader in full mode; fail on error
+          python -m scripts.r2_uploader --mode full --encrypted "backups/*.enc"
+          r2_exit=$?
+          if [ "$r2_exit" -ne 0 ]; then
+            echo "::error::R2 upload script exited with code $r2_exit"
+            exit $r2_exit
+          fi
 
       # -------------------------------------------------------
       # 5. Evaluate backup monitoring alerts
@@ -152,7 +166,9 @@ jobs:
           EMAIL_SENDER: ${{ secrets.EMAIL_SENDER }}
         run: |
           cd backend
-          python -c "import json, os, sys, glob; sys.path.insert(0, '.'); from app.monitoring import evaluate_backup_alerts, AlertSeverity; meta_files = glob.glob('backups/*.json'); sys.exit(0) if not meta_files else None; latest_meta = max(meta_files, key=os.path.getmtime); metadata = json.load(open(latest_meta)); alerts = evaluate_backup_alerts(metadata); [print('ALERT [{0}]: {1} - {2}'.format(a.severity.value.upper(), a.title, a.message)) or (print(json.dumps(a.details, indent=2, default=str)) if a.details else None) for a in alerts]; critical_alerts = [a for a in alerts if a.severity == AlertSeverity.CRITICAL]; sys.exit(1) if critical_alerts else None" || true
+          python evaluate_backup_alerts.py
+          # Alert evaluation still runs after a failed backup when appropriate
+          # The exit code is informational; overall workflow success depends on steps above
 
       # -------------------------------------------------------
       # 6. Success summary (no secrets, no sensitive data)
@@ -193,3 +209,4 @@ jobs:
           echo "  • Verify R2 bucket is private and credentials have write scope"
           echo "  • Ensure DATABASE_URL uses TLS (sslmode=require)"
           echo "  • Review logs above for the specific failure point"
+          echo "  • Backup execution failures and integrity verification failures are propagated above"

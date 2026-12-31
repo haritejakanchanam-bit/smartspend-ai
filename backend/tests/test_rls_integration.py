@@ -7,16 +7,18 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-# Test database URL for smartspend_rls_test role
-RLS_TEST_DATABASE_URL = os.getenv(
-    "RLS_TEST_DATABASE_URL",
-    "postgresql://smartspend_rls_test:temporary_test_password@127.0.0.1:5432/smartspend_test"
-)
+from db_safety import DatabaseSafetyError, get_validated_integration_urls
 
-ADMIN_DATABASE_URL = os.getenv(
-    "ADMIN_DATABASE_URL",
-    "postgresql://smartspend_test:temporary_test_password@127.0.0.1:5432/smartspend_test"
-)
+if os.getenv("SMARTSPEND_PG_INTEGRATION", "").strip() != "1":
+    pytest.skip(
+        "PostgreSQL RLS integration tests require SMARTSPEND_PG_INTEGRATION=1 and a dedicated database.",
+        allow_module_level=True,
+    )
+
+try:
+    ADMIN_DATABASE_URL, RLS_TEST_DATABASE_URL = get_validated_integration_urls(require_rls_role=True)
+except DatabaseSafetyError as exc:
+    pytest.fail(f"Refusing unsafe PostgreSQL integration target: {exc}", pytrace=False)
 
 
 @pytest.fixture(scope="module")
@@ -41,6 +43,23 @@ def admin_db(admin_engine):
     with Session(admin_engine) as session:
         yield session
         session.rollback()
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_created_users(admin_engine):
+    """Delete committed fixture users (@example.com) after each test.
+
+    These tests run only against a dedicated disposable database
+    (enforced by db_safety opt-in) and several create+commit users;
+    without cleanup they accumulate across runs.
+    """
+    yield
+    with admin_engine.begin() as conn:
+        conn.execute(text(
+            "DELETE FROM security_audit_logs WHERE user_id IN "
+            "(SELECT id FROM users WHERE email LIKE '%@example.com')"
+        ))
+        conn.execute(text("DELETE FROM users WHERE email LIKE '%@example.com'"))
 
 
 def set_user_context(db: Session, user_id: int | None):

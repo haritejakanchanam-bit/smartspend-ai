@@ -21,7 +21,7 @@ dependencies = [
     "python-dotenv==1.2.2",
     "redis>=5,<7",
     "cryptography>=50.0.0,<51",
-    "Pillow>=13.0.0,<14",
+    "Pillow==13.0.0",
     "pytesseract>=0.3.13,<1",
     "boto3>=1.35.0,<2",
 ]
@@ -41,3 +41,4 @@ include = ["app*"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"

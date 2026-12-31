@@ -346,9 +346,13 @@ def health_ready():
     health = get_comprehensive_health()
 
     if health["status"] != "ready":
+        # Sanitize error details to prevent leaking connection strings/hostnames
+        sanitized_checks = {
+            name: check["status"] for name, check in health["checks"].items()
+        }
         raise HTTPException(
             status_code=503,
-            detail={"status": "not_ready", "checks": health["checks"]},
+            detail={"status": "not_ready", "checks": sanitized_checks},
         )
 
     # Return simplified ready response (backward compatible with existing tests)
@@ -364,6 +368,8 @@ def health_ready():
 @app.get("/health/detail")
 def health_detail():
     """Detailed health check with timing — for monitoring/debugging."""
+    if APP_ENV == "production":
+        raise HTTPException(status_code=404)
     health = get_comprehensive_health()
     return health
 
