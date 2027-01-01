@@ -79,8 +79,8 @@ services:
         value: "60"
 
       - key: AUTH_COOKIE_SAMESITE
-        value: "lax"
-        # Staging: "lax" acceptable; Production: "none" for cross-origin HTTPS with Secure flag
+        value: "none"
+        # Staging: "none" required for cross-site cookie delivery (Netlify frontend -> Render backend)
 
       - key: ALLOW_LEGACY_BEARER_AUTH
         value: "false"
