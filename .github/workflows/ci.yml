@@ -480,8 +480,15 @@ jobs:
       - name: Test bootstrap safety
         working-directory: backend
         run: |
+          # Drop and recreate the database to test bootstrap on a genuinely empty database
+          psql -h localhost -p 5432 -U smartspend_test -d postgres -c "DROP DATABASE IF EXISTS smartspend_test;"
+          psql -h localhost -p 5432 -U smartspend_test -d postgres -c "CREATE DATABASE smartspend_test;"
+          # Test that ci_init_database works on a genuinely empty database
           python -m scripts.ci_init_database
+          # Run the bootstrap safety unit tests
           python -m pytest tests/test_empty_database_bootstrap.py -v
+        env:
+          PGPASSWORD: temporary_test_password
 
   summary:
     name: CI Summary
