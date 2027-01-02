@@ -86,9 +86,15 @@ jobs:
           AUTH_SIGNUP_ACCOUNT_RATE_LIMIT_PER_HOUR: "5"
           AUTH_RECOVERY_RATE_LIMIT_PER_HOUR: "5"
           PRIVACY_RATE_LIMIT_PER_HOUR: "10"
+        timeout-minutes: 10
         run: |
           cd backend
-          python -c "import os; import sys; import traceback; sys.path.insert(0, '.'); from app.database import SessionLocal; from app.monitoring import get_comprehensive_health, get_outbox_metrics, evaluate_health_alerts, evaluate_outbox_alerts, AlertSeverity, dispatch_alert, _check_and_dispatch_recoveries; print('=== SmartSpend AI Health Monitoring ==='); critical_high_detected = False; dispatch_failures = 0; health = get_comprehensive_health(); print(f'Overall status: {health[\"status\"]}'); print(f'Timestamp: {health[\"timestamp\"]}'); [print(f'  {cn}: {cr[\"status\"]} ({cr.get(\"latency_ms\",0)}ms)' if cr.get('latency_ms') else f'  {cn}: {cr[\"status\"]}') for cn, cr in health['checks'].items()]; health_alerts = evaluate_health_alerts(health); [print(f'ALERT [{a.severity.value.upper()}]: {a.title} - {a.message}') or (setattr(sys.modules[__name__], 'critical_high_detected', True) or None) if a.severity in (AlertSeverity.CRITICAL, AlertSeverity.HIGH) else None for a in health_alerts]; dispatch_failures = sum(1 for a in health_alerts if not dispatch_alert(a)); outbox_metrics = get_outbox_metrics(SessionLocal); print(); print('=== Outbox Metrics ==='); [print(f'  {k}: {v}') for k, v in outbox_metrics.items()]; outbox_alerts = evaluate_outbox_alerts(outbox_metrics); [print(f'ALERT [{a.severity.value.upper()}]: {a.title} - {a.message}') or (setattr(sys.modules[__name__], 'critical_high_detected', True) or None) if a.severity in (AlertSeverity.CRITICAL, AlertSeverity.HIGH) else None for a in outbox_alerts]; dispatch_failures += sum(1 for a in outbox_alerts if not dispatch_alert(a)); alert_email = os.getenv('ALERT_EMAIL') or os.getenv('PRIVACY_CONTACT_EMAIL'); recoveries_sent = _check_and_dispatch_recoveries(health, alert_email) if alert_email else 0; [print(f'Recovery notifications sent: {recoveries_sent}') for _ in [0] if recoveries_sent]; all_alerts = health_alerts + outbox_alerts; critical_high = [a for a in all_alerts if a.severity in (AlertSeverity.CRITICAL, AlertSeverity.HIGH)]; print(); print(f'Total alerts: {len(all_alerts)} (Critical/High: {len(critical_high)})'); print(f'Alert dispatch failures: {dispatch_failures}'); sys.exit(1) if critical_high_detected or dispatch_failures else print('No critical/high alerts - system healthy')" || echo "Monitoring run failed"
+          python health_check.py
+          exit_code=$?
+          if [ "$exit_code" -ne 0 ]; then
+            echo "::error::Health check script exited with code $exit_code"
+            exit $exit_code
+          fi
 
   # PostgreSQL-backed integration tests for monitoring
   # This job runs the PostgreSQL-specific tests that were previously skipped
@@ -149,7 +155,7 @@ jobs:
           cd backend
           python scripts/wait_for_postgres.py
 
-      - name: Run database migrations
+      - name: Initialize ephemeral CI database
         env:
           DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
           APP_ENV: test
@@ -160,23 +166,14 @@ jobs:
           BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
         run: |
           cd backend
-          python -m scripts.migrate --execute --target staging || true
+          python -m scripts.ci_init_database
 
-      - name: Run PostgreSQL monitoring tests
+      - name: Run PostgreSQL monitoring tests (ephemeral CI service)
         env:
-          DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
-          APP_ENV: test
-          JWT_SECRET_KEY: test-jwt-secret-key-at-least-32-characters-long
-          OUTBOX_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          MFA_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          FRONTEND_PUBLIC_URL: https://app-staging.smartspend.ai
-          BACKUP_ENCRYPTION_KEY: ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=
-          ALERT_EMAIL: alerts@test.example.com
-          PRIVACY_CONTACT_EMAIL: privacy@test.example.com
-          EMAIL_PROVIDER: smtp
-          EMAIL_API_KEY: test-key
-          EMAIL_SENDER: test@example.com
-          REDIS_URL:
+          SMARTSPEND_CI_PG_TESTS: "1"
+          SMARTSPEND_PG_INTEGRATION: "1"
+          ADMIN_DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          RLS_TEST_DATABASE_URL: postgresql://smartspend_rls_test:temporary_test_password@localhost:5432/smartspend_test
         run: |
           cd backend
           python -m pytest tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres tests/test_monitoring.py::MonitoringTests::test_recovery_notification_dispatch_postgres -v

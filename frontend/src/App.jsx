@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "./App.css";
 import { apiRequest, login as apiLogin, register as apiRegister, fetchAIInsights } from "./api.js";
 import TaxPage from "./TaxPage.jsx";
+import PrivacyCentre from "./PrivacyCentre.jsx";
 import {
   LayoutDashboard,
   Receipt,
@@ -38,6 +39,8 @@ import {
   Gift,
   HandCoins,
   FileText,
+  Menu,
+  ShieldCheck,
 } from "lucide-react";
 
 /* =========================================================
@@ -93,7 +96,7 @@ const DEFAULT_SAVINGS_GOAL = {
 };
 
 function formatMoney(value) {
-  return `₹${Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  return `\u20b9${Number(value || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 }
 
 function sumAmounts(items) {
@@ -116,13 +119,15 @@ function App() {
   ========================================================= */
 
   const [activePage, setActivePage] = useState("Dashboard");
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [notice, setNotice] = useState(null);
   const [authUser, setAuthUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [authMode, setAuthMode] = useState("login");
-  const [authForm, setAuthForm] = useState({ name: "", email: "", password: "", privacyAgreed: false });
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [authForm, setAuthForm] = useState({ name: "", email: "", password: "", privacyAgreed: false, mfaCode: "" });
   const [recoveryForm, setRecoveryForm] = useState({ email: "", password: "", confirmPassword: "" });
   const [recoveryToken, setRecoveryToken] = useState(null);
   const [recoveryStep, setRecoveryStep] = useState("request");
@@ -139,7 +144,8 @@ function App() {
   const [showBudgetModal, setShowBudgetModal] = useState(false);
   const [showGoalModal, setShowGoalModal] = useState(false);
   const [showCategoryModal, setShowCategoryModal] = useState(false);
-  const [categoryForm, setCategoryForm] = useState({ name: "", kind: "expense" });
+  const [editingCategory, setEditingCategory] = useState(null);
+  const [categoryForm, setCategoryForm] = useState({ name: "", kind: "expense", description: "" });
   const [categorySaving, setCategorySaving] = useState(false);
 
   const [editingExpense, setEditingExpense] = useState(null);
@@ -393,6 +399,7 @@ function App() {
 
   const navigate = (page) => {
     setActivePage(page);
+    setMobileSidebarOpen(false);
     window.scrollTo({
       top: 0,
       behavior: "smooth",
@@ -552,9 +559,14 @@ function App() {
       if (authMode === "register") {
         await apiRegister(authForm.name.trim(), authForm.email.trim(), authForm.password);
       }
-      const result = await apiLogin(authForm.email.trim(), authForm.password);
+      const result = await apiLogin(authForm.email.trim(), authForm.password, authForm.mfaCode);
       setAuthUser(result.user);
     } catch (error) {
+      if ((error.message || "").includes("Multi-factor")) {
+        setMfaRequired(true);
+        setAuthMessage("Enter the 6-digit code from your authenticator app, then sign in again.");
+        return;
+      }
       setAuthMessage(error.message || "Could not sign in. Check your details and try again.");
     } finally {
       setAuthBusy(false);
@@ -608,8 +620,31 @@ function App() {
   };
 
   const openAddCategory = (kind) => {
-    setCategoryForm({ name: "", kind });
+    setEditingCategory(null);
+    setCategoryForm({ name: "", kind, description: "" });
     setShowCategoryModal(true);
+  };
+
+  const openEditCategory = (category) => {
+    setEditingCategory(category);
+    setCategoryForm({ name: category.name, kind: category.kind, description: category.description || "" });
+    setShowCategoryModal(true);
+  };
+
+  const toggleCategoryActive = async (category) => {
+    try {
+      await apiRequest(`/categories/${category.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: !category.is_active }),
+      });
+      const categories = await apiRequest(`/categories?kind=${category.kind}`, {});
+      if (category.kind === "income") setIncomeCategories(categories);
+      else setExpenseCategories(categories);
+      if (category.is_active && selectedCategory?.id === category.id) setSelectedCategory(null);
+      showNotice(category.is_active ? "Group hidden. You can show it again in Settings." : "Group is visible again.");
+    } catch (error) {
+      showNotice(error.message || "Could not update this group.", "error");
+    }
   };
 
   const saveCategory = async (event) => {
@@ -620,6 +655,19 @@ function App() {
     }
     setCategorySaving(true);
     try {
+      if (editingCategory) {
+        await apiRequest(`/categories/${editingCategory.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ name: categoryForm.name.trim(), description: (categoryForm.description || "").trim() }),
+        });
+        const categories = await apiRequest(`/categories?kind=${editingCategory.kind}`, {});
+        if (editingCategory.kind === "income") setIncomeCategories(categories);
+        else setExpenseCategories(categories);
+        setShowCategoryModal(false);
+        setEditingCategory(null);
+        showNotice("Your group has been updated.");
+        return;
+      }
       await apiRequest("/categories", {
         method: "POST",
         body: JSON.stringify({ name: categoryForm.name.trim(), kind: categoryForm.kind, icon_key: categoryForm.kind === "income" ? "HandCoins" : "Package", description: "" }),
@@ -630,7 +678,7 @@ function App() {
       setShowCategoryModal(false);
       showNotice("Your new group has been added.");
     } catch (error) {
-      showNotice(error.message || "Could not add this group.", "error");
+      showNotice(error.message || "Could not save this group.", "error");
     } finally {
       setCategorySaving(false);
     }
@@ -733,9 +781,9 @@ function App() {
      LOGOUT
   ========================================================= */
 
-  const logout = () => {
-    apiRequest("/auth/logout", { method: "POST" }).catch(() => {});
+  const clearSessionLocally = () => {
     setAuthUser(null);
+    setAuthMode("login");
     setExpenses([]);
     setIncomeTransactions([]);
     setExpenseCategories([]);
@@ -743,8 +791,27 @@ function App() {
     setMonthlyBudget(0);
     setSavingsGoal(DEFAULT_SAVINGS_GOAL);
     setSelectedCategory(null);
+    setMobileSidebarOpen(false);
+  };
+
+  const logout = () => {
+    apiRequest("/auth/logout", { method: "POST" }).catch(() => {});
+    clearSessionLocally();
     showNotice("You have signed out.");
   };
+
+  // api.js dispatches this on any non-auth 401 (expired/invalidated
+  // session). Clear local state only — calling the logout API here would
+  // 401 again and loop. Returning to the auth screen is the safe response.
+  useEffect(() => {
+    const onSessionExpired = () => {
+      clearSessionLocally();
+      showNotice("Your session has expired. Please sign in again.", "error");
+    };
+    window.addEventListener("smartspend:session-expired", onSessionExpired);
+    return () => window.removeEventListener("smartspend:session-expired", onSessionExpired);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const loadCategoryTransactions = async (period = categoryFilter, page = 0, search = categorySearch) => {
     if (!selectedCategory) return;
@@ -796,9 +863,9 @@ function App() {
   const pageTitle =
     activePage === "Dashboard"
       ? "Dashboard"
-      : ({ Expenses: "My Spending", Analytics: "Charts & Totals", "AI Insights": "Helpful Tips", Budget: "Spending Limit", "Savings Goals": "Savings Goal", Tax: "Tax Management" }[activePage] || activePage);
+      : ({ Expenses: "My Spending", Analytics: "Charts & Totals", "AI Insights": "Helpful Tips", Budget: "Spending Limit", "Savings Goals": "Savings Goal", Tax: "Tax Management", "Privacy Centre": "Privacy Centre" }[activePage] || activePage);
 
-  if (!authReady) return <div className="auth-screen"><div className="auth-card">Loading your saved money activity…</div></div>;
+  if (!authReady) return <div className="auth-screen"><div className="auth-card">Loading your saved money activity\u2026</div></div>;
   if (!authUser) return (
     <AuthScreen
       mode={authMode}
@@ -807,13 +874,14 @@ function App() {
       busy={authBusy}
       onChange={setAuthForm}
       onSubmit={handleAuth}
-      onModeChange={(mode) => { setAuthMode(mode); setAuthMessage(""); }}
+      onModeChange={(mode) => { setAuthMode(mode); setAuthMessage(""); setMfaRequired(false); }}
+      showMfaCode={mfaRequired}
       recoveryForm={recoveryForm}
       setRecoveryForm={setRecoveryForm}
       recoveryToken={recoveryToken}
       recoveryStep={recoveryStep}
       onRecoverySubmit={handleRecovery}
-      onBackToLogin={() => { setAuthMode("login"); setAuthMessage(""); }}
+      onBackToLogin={() => { setAuthMode("login"); setAuthMessage(""); setMfaRequired(false); }}
     />
   );
 
@@ -824,7 +892,7 @@ function App() {
           SIDEBAR
       ===================================================== */}
 
-      <aside className="sidebar">
+      <aside className={`sidebar${mobileSidebarOpen ? " mobile-open" : ""}`}>
 
         <div className="brand">
           <div className="brand-icon">
@@ -845,6 +913,7 @@ function App() {
           <NavItem
             icon={<LayoutDashboard size={18} />}
             label="Dashboard"
+            testId="nav-dashboard"
             active={activePage === "Dashboard"}
             onClick={() => navigate("Dashboard")}
           />
@@ -852,6 +921,7 @@ function App() {
           <NavItem
             icon={<Receipt size={18} />}
             label="My Spending"
+            testId="nav-expenses"
             active={activePage === "Expenses"}
             onClick={() => navigate("Expenses")}
           />
@@ -859,6 +929,7 @@ function App() {
           <NavItem
             icon={<LineChart size={18} />}
             label="Charts & Totals"
+            testId="nav-analytics"
             active={activePage === "Analytics"}
             onClick={() => navigate("Analytics")}
           />
@@ -866,6 +937,7 @@ function App() {
           <NavItem
             icon={<Sparkles size={18} />}
             label="Helpful Tips"
+            testId="nav-ai-insights"
             badge="Tips"
             active={activePage === "AI Insights"}
             onClick={() => navigate("AI Insights")}
@@ -874,6 +946,7 @@ function App() {
           <NavItem
             icon={<Target size={18} />}
             label="Spending Limit"
+            testId="nav-budget"
             active={activePage === "Budget"}
             onClick={() => navigate("Budget")}
           />
@@ -881,6 +954,7 @@ function App() {
           <NavItem
             icon={<Trophy size={18} />}
             label="Savings Goal"
+            testId="nav-savings-goals"
             active={activePage === "Savings Goals"}
             onClick={() => navigate("Savings Goals")}
           />
@@ -888,8 +962,17 @@ function App() {
           <NavItem
             icon={<FileText size={18} />}
             label="Tax"
+            testId="nav-tax"
             active={activePage === "Tax"}
             onClick={() => navigate("Tax")}
+          />
+
+          <NavItem
+            icon={<ShieldCheck size={18} />}
+            label="Privacy Centre"
+            testId="nav-privacy-centre"
+            active={activePage === "Privacy Centre"}
+            onClick={() => navigate("Privacy Centre")}
           />
 
         </nav>
@@ -899,6 +982,7 @@ function App() {
           <NavItem
             icon={<Settings size={18} />}
             label="Settings"
+            testId="nav-settings"
             active={activePage === "Settings"}
             onClick={() => navigate("Settings")}
           />
@@ -915,6 +999,14 @@ function App() {
 
       </aside>
 
+      {/* Sibling overlay (outside the transformed aside, so `position: fixed`
+          is relative to the viewport and it never covers sidebar controls) */}
+      <div
+        className={`mobile-sidebar-overlay${mobileSidebarOpen ? " open" : ""}`}
+        aria-hidden="true"
+        onClick={() => setMobileSidebarOpen(false)}
+      />
+
       {/* =====================================================
           MAIN CONTENT
       ===================================================== */}
@@ -926,6 +1018,17 @@ function App() {
         <header className="top-header">
 
           <div className="header-left">
+            <button
+              type="button"
+              className="menu-toggle"
+              data-testid="menu-button"
+              aria-label={mobileSidebarOpen ? "Close menu" : "Open menu"}
+              aria-expanded={mobileSidebarOpen}
+              onClick={() => setMobileSidebarOpen((open) => !open)}
+            >
+              <Menu size={20} />
+            </button>
+
             <div className="welcome">
               <span className="welcome-text">Welcome back, {authUser.name}</span>
               <span className="live-status-pill">
@@ -940,7 +1043,9 @@ function App() {
 
           <div className="header-right">
             <button
+              type="button"
               className="primary-button quick-add-btn"
+              data-testid="add-spending-button"
               onClick={openAddExpense}
             >
               <Plus size={16} />
@@ -1083,6 +1188,27 @@ function App() {
           <SettingsPage
             monthlyIncome={monthlyIncome}
             usingSavedIncomeSetting={usingSavedIncomeSetting}
+            expenseCategories={expenseCategories}
+            incomeCategories={incomeCategories}
+            onEditCategory={openEditCategory}
+            onToggleCategoryActive={toggleCategoryActive}
+            mfaEnabled={Boolean(authUser?.mfa_enabled)}
+            onSessionCleared={() => {
+              clearSessionLocally();
+              showNotice("Two-factor authentication was disabled. Sign in again.");
+            }}
+          />
+        )}
+
+        {activePage === "Privacy Centre" && (
+          <PrivacyCentre
+            user={authUser}
+            onUserChange={(updatedUser) => setAuthUser(updatedUser)}
+            onAccountDeleted={() => {
+              clearSessionLocally();
+              navigate("Dashboard");
+              showNotice("Your account was deleted.");
+            }}
           />
         )}
 
@@ -1214,7 +1340,7 @@ function App() {
                 type="submit"
                 className="primary-button"
               >
-                {transactionBusy ? "Saving…" : editingExpense ? "Save Change" : transactionKind === "income" ? "Save Income" : "Save Spending"}
+                {transactionBusy ? "Saving\u2026" : editingExpense ? "Save Change" : transactionKind === "income" ? "Save Income" : "Save Spending"}
               </button>
 
             </div>
@@ -1272,7 +1398,7 @@ function App() {
                 className="primary-button"
                 disabled={financialSettingsSaving}
               >
-                {financialSettingsSaving ? "Saving…" : "Save Limit"}
+                {financialSettingsSaving ? "Saving\u2026" : "Save Limit"}
               </button>
 
             </div>
@@ -1356,7 +1482,7 @@ function App() {
                 className="primary-button"
                 disabled={financialSettingsSaving}
               >
-                {financialSettingsSaving ? "Saving…" : "Save Goal"}
+                {financialSettingsSaving ? "Saving\u2026" : "Save Goal"}
               </button>
 
             </div>
@@ -1366,12 +1492,13 @@ function App() {
       )}
 
       {showCategoryModal && (
-        <Modal title="Add a money group" onClose={() => setShowCategoryModal(false)}>
+        <Modal title={editingCategory ? "Edit money group" : "Add a money group"} onClose={() => { setShowCategoryModal(false); setEditingCategory(null); }}>
           <form className="modal-form" onSubmit={saveCategory}>
             <p className="settings-note">Give this group a short name, such as Pets or Rent.</p>
             <label>Group name<input autoFocus maxLength={80} value={categoryForm.name} onChange={(event) => setCategoryForm({ ...categoryForm, name: event.target.value })} placeholder="For example, Pets" /></label>
-            <label>What is this group for?<select value={categoryForm.kind} onChange={(event) => setCategoryForm({ ...categoryForm, kind: event.target.value })}><option value="expense">Money spent</option><option value="income">Money received</option></select></label>
-            <div className="modal-actions"><button className="secondary-button" type="button" onClick={() => setShowCategoryModal(false)}>Cancel</button><button className="primary-button" type="submit" disabled={categorySaving}>{categorySaving ? "Adding…" : "Add group"}</button></div>
+            {!editingCategory && <label>What is this group for?<select value={categoryForm.kind} onChange={(event) => setCategoryForm({ ...categoryForm, kind: event.target.value })}><option value="expense">Money spent</option><option value="income">Money received</option></select></label>}
+            {editingCategory && <label>Description<input maxLength={240} value={categoryForm.description || ""} onChange={(event) => setCategoryForm({ ...categoryForm, description: event.target.value })} placeholder="Optional short description" /></label>}
+            <div className="modal-actions"><button className="secondary-button" type="button" onClick={() => { setShowCategoryModal(false); setEditingCategory(null); }}>Cancel</button><button className="primary-button" type="submit" disabled={categorySaving}>{categorySaving ? "Saving\u2026" : editingCategory ? "Save changes" : "Add group"}</button></div>
           </form>
         </Modal>
       )}
@@ -1390,6 +1517,7 @@ function NavItem({
   active,
   onClick,
   badge,
+  testId,
 }) {
   return (
     <button
@@ -1397,6 +1525,7 @@ function NavItem({
         active ? "active" : ""
       }`}
       onClick={onClick}
+      data-testid={testId}
     >
       <span className="nav-icon">
         {icon}
@@ -1408,7 +1537,7 @@ function NavItem({
   );
 }
 
-function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChange, recoveryForm, setRecoveryForm, _recoveryToken, _recoveryStep, onRecoverySubmit, onBackToLogin }) {
+function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChange, showMfaCode, recoveryForm, setRecoveryForm, _recoveryToken, _recoveryStep, onRecoverySubmit, onBackToLogin }) {
   const isRecovery = ["verify", "reset", "email_change"].includes(mode);
 
   if (isRecovery) {
@@ -1420,7 +1549,7 @@ function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChang
           {mode === "verify" && (
             <>
               <p>Verify your email address to complete registration.</p>
-              <button className="primary-button" type="submit" disabled={busy}>{busy ? "Verifying…" : "Verify email"}</button>
+              <button className="primary-button" type="submit" disabled={busy}>{busy ? "Verifying\u2026" : "Verify email"}</button>
             </>
           )}
           {mode === "reset" && (
@@ -1429,13 +1558,13 @@ function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChang
               <label>New password<input required type="password" autoComplete="new-password" value={recoveryForm.password} onChange={(event) => setRecoveryForm({ ...recoveryForm, password: event.target.value })} minLength="12" maxLength="72" /></label>
               <label>Confirm new password<input required type="password" autoComplete="new-password" value={recoveryForm.confirmPassword} onChange={(event) => setRecoveryForm({ ...recoveryForm, confirmPassword: event.target.value })} /></label>
               {message && <div className="auth-message" role="alert">{message}</div>}
-              <button className="primary-button" type="submit" disabled={busy}>{busy ? "Resetting…" : "Reset password"}</button>
+              <button className="primary-button" type="submit" disabled={busy}>{busy ? "Resetting\u2026" : "Reset password"}</button>
             </>
           )}
           {mode === "email_change" && (
             <>
               <p>Confirm your new email address.</p>
-              <button className="primary-button" type="submit" disabled={busy}>{busy ? "Confirming…" : "Confirm email change"}</button>
+              <button className="primary-button" type="submit" disabled={busy}>{busy ? "Confirming\u2026" : "Confirm email change"}</button>
             </>
           )}
           <button className="auth-switch" type="button" onClick={onBackToLogin}>
@@ -1461,6 +1590,9 @@ function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChang
         )}
         <label>Email<input required type="email" autoComplete="email" value={form.email} onChange={(event) => onChange({ ...form, email: event.target.value })} /></label>
         <label>Password<input required type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} value={form.password} onChange={(event) => onChange({ ...form, password: event.target.value })} /></label>
+        {mode === "login" && showMfaCode && (
+          <label>Authenticator code<input inputMode="numeric" autoComplete="one-time-code" value={form.mfaCode || ""} onChange={(event) => onChange({ ...form, mfaCode: event.target.value })} placeholder="6-digit code" /></label>
+        )}
         {mode === "login" && (
           <button className="auth-switch" type="button" onClick={() => {
             setRecoveryForm({ email: "", password: "", confirmPassword: "" });
@@ -1471,7 +1603,7 @@ function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChang
           </button>
         )}
         {message && <div className="auth-message" role="alert">{message}</div>}
-        <button className="primary-button" type="submit" disabled={busy}>{busy ? "Please wait…" : mode === "login" ? "Sign in" : "Create account"}</button>
+        <button className="primary-button" type="submit" disabled={busy}>{busy ? "Please wait\u2026" : mode === "login" ? "Sign in" : "Create account"}</button>
         <button className="auth-switch" type="button" onClick={() => onModeChange(mode === "login" ? "register" : "login")}>
           {mode === "login" ? "New here? Create an account" : "Already have an account? Sign in"}
         </button>
@@ -1515,7 +1647,7 @@ function DashboardPage({
       <div className="dashboard-intro">
         <div>
           <span className="dashboard-eyebrow">YOUR FINANCIAL OVERVIEW</span>
-          <h2>Good afternoon, {userName || "there"} <span aria-hidden="true">✦</span></h2>
+          <h2>Good afternoon, {userName || "there"} <span aria-hidden="true">\u2726</span></h2>
           <p>A clear view of your money this month.</p>
         </div>
         <div className="period-chip"><Calendar size={15} /> {currentMonthLabel}</div>
@@ -1566,6 +1698,8 @@ function DashboardPage({
         />
 
       </section>
+
+      {/* SPENDING TREND */}
 
       <SpendingTrend expenses={expenses} totalSpent={totalSpent} />
 
@@ -1669,7 +1803,7 @@ function SpendingTrend({ expenses, totalSpent }) {
         <div className="trend-gridlines"><i /><i /><i /><i /></div>
         {weeks.map((amount, index) => (
           <div className="trend-column" key={labels[index]}>
-            <span className="trend-column-value">{amount ? formatMoney(amount) : "—"}</span>
+            <span className="trend-column-value">{amount ? formatMoney(amount) : "\u2014"}</span>
             <div className="trend-bar-track"><div className={`trend-bar ${index === weeks.indexOf(max) && amount > 0 ? "highlight" : ""}`} style={{ height: `${amount ? Math.max((amount / max) * 100, 7) : 0}%` }} /></div>
             <span className="trend-column-label">{labels[index]}</span>
           </div>
@@ -1709,7 +1843,7 @@ function StatCard({
       <div className="stat-bottom">
         {trend && (
           <span className={`trend-pill trend-${trendType}`}>
-            {trendType === "up" ? "↑" : trendType === "down" ? "↓" : "•"} {trend}
+            {trendType === "up" ? "\u2191" : trendType === "down" ? "\u2193" : "\u2022"} {trend}
           </span>
         )}
         <span className="stat-subtitle">
@@ -1891,7 +2025,7 @@ function SpendingOverview({
       <div className="category-legend">
 
         {categories.map((category, index) => (
-          <button className="legend-row category-legend-button" type="button" key={category.id} onClick={() => onOpenCategory(category)} title={`Open ${category.name} details`}>
+          <button className="legend-row category-legend-button" type="button" key={category.id} onClick={() => onOpenCategory(category)} title={`Open ${category.name} details`} aria-label={`Open ${category.name} details`}>
 
             <div className="legend-name">
 
@@ -1906,7 +2040,7 @@ function SpendingOverview({
 
             </div>
 
-            <strong>{formatMoney(categoryTotals[category.name] || 0)} · {(categoryPercentages[category.name] || 0).toFixed(1)}%</strong>
+            <strong>{formatMoney(categoryTotals[category.name] || 0)} \u00b7 {(categoryPercentages[category.name] || 0).toFixed(1)}%</strong>
 
           </button>
         ))}
@@ -2018,6 +2152,11 @@ function ExpensesPage({
   onAddCategory,
 }) {
   const total = sumAmounts(expenses);
+  const [searchQuery, setSearchQuery] = useState("");
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const visibleExpenses = trimmedQuery
+    ? expenses.filter((item) => `${item.description || ""} ${item.category || ""}`.toLowerCase().includes(trimmedQuery))
+    : expenses;
 
   return (
     <div className="page">
@@ -2055,14 +2194,20 @@ function ExpensesPage({
 
       </div>
 
+      <label>Search spending<input data-testid="expenses-search" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Search by note or group" /></label>
+
       <div className="card full-card">
 
-        <ExpenseList
-          expenses={expenses}
-          onEdit={onEditExpense}
-          onDelete={onDeleteExpense}
-          onAdd={onAddExpense}
-        />
+        {trimmedQuery && visibleExpenses.length === 0 ? (
+          <p className="category-empty">No spending matches your search.</p>
+        ) : (
+          <ExpenseList
+            expenses={visibleExpenses}
+            onEdit={onEditExpense}
+            onDelete={onDeleteExpense}
+            onAdd={onAddExpense}
+          />
+        )}
 
       </div>
 
@@ -2109,7 +2254,7 @@ function CategoryDetail({ category, summary, transactions, totalCount, period, s
         <button className="modal-close" type="button" onClick={onClose} aria-label="Close category details"><X size={18} /></button>
       </header>
       <p className="category-simple-explanation">{category.kind === "income" ? `This is all the money you received as ${category.name.toLowerCase()}.` : `This is all the money you spent on ${category.name.toLowerCase()}.`}</p>
-      {busy && <div className="category-loading">Loading saved entries…</div>}
+      {busy && <div className="category-loading">Loading saved entries\u2026</div>}
       <div className="category-summary-grid">
         <div><span>Total {category.kind === "income" ? "received" : "spent"}</span><strong>{formatMoney(summary?.total)}</strong></div>
         <div><span>This month</span><strong>{formatMoney(summary?.current_month)}</strong></div>
@@ -2122,16 +2267,16 @@ function CategoryDetail({ category, summary, transactions, totalCount, period, s
           {[{ label: "Last month", amount: Number(summary?.previous_month || 0) }, { label: "This month", amount: Number(summary?.current_month || 0) }].map((bar) => <div className="category-chart-bar-wrap" key={bar.label}><strong>{formatMoney(bar.amount)}</strong><div className="category-chart-bar-track"><div className={`category-chart-bar ${bar.label === "This month" ? "current" : ""}`} style={{ height: `${bar.amount ? Math.max(bar.amount / max * 100, 5) : 0}%` }} /></div><small>{bar.label}</small></div>)}
         </div>
       </section>
-      <div className="category-transactions-heading"><div><h3>Entries in this group</h3><p>Each row shows the date, note, and amount.</p></div><input aria-label="Search entries" placeholder="Search notes…" value={search} onChange={(event) => onSearchChange(event.target.value)} /></div>
+      <div className="category-transactions-heading"><div><h3>Entries in this group</h3><p>Each row shows the date, note, and amount.</p></div><input aria-label="Search entries" placeholder="Search notes\u2026" value={search} onChange={(event) => onSearchChange(event.target.value)} /></div>
       <div className="category-filters" aria-label="Filter by date">
         {["all", "today", "week", "month", "last_month", "custom"].map((value) => <button type="button" key={value} className={period === value ? "selected" : ""} onClick={() => onPeriodChange(value)}>{({ all: "All time", today: "Today", week: "This week", month: "This month", last_month: "Last month", custom: "Choose dates" })[value]}</button>)}
         {period === "custom" && <><label>From<input type="date" value={customStart} onChange={(event) => onCustomStart(event.target.value)} /></label><label>To<input type="date" value={customEnd} onChange={(event) => onCustomEnd(event.target.value)} /></label><button type="button" onClick={onApplyCustom}>Apply dates</button></>}
       </div>
       <div className="category-filter-summary"><span>Money in these dates</span><strong>{formatMoney(summary?.filtered_total)}</strong><small>{summary?.filtered_count || 0} entr{summary?.filtered_count === 1 ? "y" : "ies"}</small></div>
       <div className="category-transaction-list">
-        {!transactions.length && !busy ? <p className="category-empty">No entries match these dates yet.</p> : transactions.map((item) => <div className="category-transaction-row" key={`${item.kind}-${item.id}`}><span className="category-transaction-date">{item.transaction_date ? new Date(`${item.transaction_date}T12:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "Date not saved"}</span><span className="category-transaction-description"><strong>{item.description || "No note"}</strong>{item.notes && <small>{item.notes}</small>}</span><strong className={item.kind === "income" ? "income-amount" : "expense-amount"}>{item.kind === "income" ? "+" : "−"}{formatMoney(item.amount)}</strong><button className="icon-button edit" type="button" title="Edit entry" onClick={() => onEdit(item)}><Pencil size={14} /></button><button className="icon-button delete" type="button" title="Delete entry" onClick={() => onDelete(item)}><Trash2 size={14} /></button></div>)}
+        {!transactions.length && !busy ? <p className="category-empty">No entries match these dates yet.</p> : transactions.map((item) => <div className="category-transaction-row" key={`${item.kind}-${item.id}`}><span className="category-transaction-date">{item.transaction_date ? new Date(`${item.transaction_date}T12:00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "Date not saved"}</span><span className="category-transaction-description"><strong>{item.description || "No note"}</strong>{item.notes && <small>{item.notes}</small>}</span><strong className={item.kind === "income" ? "income-amount" : "expense-amount"}>{item.kind === "income" ? "+" : "\u2212"}{formatMoney(item.amount)}</strong><button className="icon-button edit" type="button" title="Edit entry" onClick={() => onEdit(item)}><Pencil size={14} /></button><button className="icon-button delete" type="button" title="Delete entry" onClick={() => onDelete(item)}><Trash2 size={14} /></button></div>)}
       </div>
-      <footer className="category-pagination"><span>{totalCount} entr{totalCount === 1 ? "y" : "ies"} · Page {page + 1}</span><div><button type="button" className="secondary-button" disabled={page === 0 || busy} onClick={onPrevious}>Previous</button><button type="button" className="secondary-button" disabled={(page + 1) * 20 >= totalCount || busy} onClick={onNext}>Next</button></div></footer>
+      <footer className="category-pagination"><span>{totalCount} entr{totalCount === 1 ? "y" : "ies"} \u00b7 Page {page + 1}</span><div><button type="button" className="secondary-button" disabled={page === 0 || busy} onClick={onPrevious}>Previous</button><button type="button" className="secondary-button" disabled={(page + 1) * 20 >= totalCount || busy} onClick={onNext}>Next</button></div></footer>
     </section>
   </div>;
 }
@@ -2165,7 +2310,7 @@ function AnalyticsPage({ expenses }) {
         const category = expense.category || "Other Expenses";
         const amount = Number(expense.amount || 0);
 
-                row[category] = Math.round((row[category] + amount) * 100) / 100;
+        row[category] = Math.round((row[category] + amount) * 100) / 100;
         row.total += amount;
       });
 
@@ -2232,7 +2377,7 @@ function AnalyticsPage({ expenses }) {
 
         <div className="analytics-period">
           <span>Months Shown</span>
-          <strong>{months[0].fullLabel} – {months[months.length - 1].fullLabel}</strong>
+          <strong>{months[0].fullLabel} \u2013 {months[months.length - 1].fullLabel}</strong>
         </div>
       </section>
 
@@ -2241,7 +2386,7 @@ function AnalyticsPage({ expenses }) {
         <div className="analytics-summary-card">
           <span>Money Spent</span>
           <strong>{formatMoney(totalSpending)}</strong>
-          <small>{months[0].fullLabel} – {months[months.length - 1].fullLabel}</small>
+          <small>{months[0].fullLabel} \u2013 {months[months.length - 1].fullLabel}</small>
         </div>
 
         <div className="analytics-summary-card">
@@ -2255,7 +2400,7 @@ function AnalyticsPage({ expenses }) {
         <div className="analytics-summary-card">
           <span>Times You Spent</span>
           <strong>{transactionCount}</strong>
-            <small>{months[0].fullLabel} – {months[months.length - 1].fullLabel}</small>
+            <small>{months[0].fullLabel} \u2013 {months[months.length - 1].fullLabel}</small>
         </div>
       </section>
 
@@ -2286,7 +2431,7 @@ function AnalyticsPage({ expenses }) {
             <span>{formatMoney(maxMonthlySpending * 0.75)}</span>
             <span>{formatMoney(maxMonthlySpending * 0.5)}</span>
             <span>{formatMoney(maxMonthlySpending * 0.25)}</span>
-            <span>₹0</span>
+            <span>\u20b90</span>
           </div>
 
           <div className="chart-area">
@@ -2309,10 +2454,12 @@ function AnalyticsPage({ expenses }) {
                     : 0;
 
                 return (
-                  <div
+                  <button
                     className="analytics-chart-column"
                     key={month.key}
-                    title={`${month.fullLabel}: ${formatMoney(month.total)}`}
+                    tabIndex={0}
+                    role="button"
+                    aria-label={`${month.fullLabel}: ${formatMoney(month.total)}`}
                   >
                     <div className="chart-value">
                       {formatMoney(month.total)}
@@ -2328,7 +2475,7 @@ function AnalyticsPage({ expenses }) {
                     </div>
 
                     <strong>{month.label}</strong>
-                  </div>
+                  </button>
                 );
               })}
             </div>
@@ -2404,7 +2551,7 @@ function AnalyticsPage({ expenses }) {
           </div>
         </div>
 
-        <div className="analytics-table-wrapper">
+        <div className="analytics-table-wrap">
           <table className="analytics-table">
             <thead>
               <tr>
@@ -2464,7 +2611,7 @@ function AnalyticsPage({ expenses }) {
         <div>
           <strong>You spent the most on:</strong>{" "}
           {categoryTotals[topCategory] > 0
-            ? `${topCategory} — ${formatMoney(categoryTotals[topCategory])}`
+            ? `${topCategory} \u2014 ${formatMoney(categoryTotals[topCategory])}`
             : "Nothing added yet"}
         </div>
       </div>
@@ -2474,7 +2621,7 @@ function AnalyticsPage({ expenses }) {
 }
 
 /* =========================================================
-   AI INSIGHTS
+   AI INSIGHTS PAGE
 ========================================================= */
 
 function AIInsightsPage({
@@ -2483,129 +2630,67 @@ function AIInsightsPage({
   monthlyBudget,
   budgetRemaining,
   highestCategory,
-  _categoryTotals,
+  categoryTotals,
   savingsRate,
 }) {
   const [insights, setInsights] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     let active = true;
+    setBusy(true);
+    setError("");
     fetchAIInsights({
       total_spent: totalSpent,
       monthly_income: monthlyIncome,
       monthly_budget: monthlyBudget,
       budget_remaining: budgetRemaining,
-      highest_category: highestCategory.category,
-      highest_category_amount: highestCategory.amount,
+      highest_category: highestCategory?.category || "Food",
+      highest_category_amount: highestCategory?.amount || 0,
       savings_rate: savingsRate,
     })
-      .then((data) => {
-        if (active) setInsights(data);
+      .then((res) => {
+        if (active) setInsights(res);
       })
       .catch((err) => {
-        if (active) setError(err.message || "Could not load insights.");
+        if (active) setError(err.message || "Could not load tips.");
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) setBusy(false);
       });
     return () => { active = false; };
   }, [totalSpent, monthlyIncome, monthlyBudget, budgetRemaining, highestCategory, savingsRate]);
 
-  if (loading) return <div className="page"><p className="privacy-loading" role="status">Loading your tips…</p></div>;
-  if (error) return <div className="page"><div className="privacy-alert error" role="alert">{error}</div></div>;
-
-  const suggestions = insights?.suggestions || [];
-  const source = insights?.source || "rules_fallback";
-
   return (
-    <div className="page">
-
+    <div className="page ai-page">
       <div className="page-heading">
-
         <div>
-          <h2 className="title-with-icon">
-            <Sparkles size={22} className="title-icon sparkles-icon" />
-            <span>Helpful Tips</span>
-          </h2>
-
-          <p>
-            Friendly tips based on the numbers you entered.
-            {source === "gemini" && <span className="ai-source-badge">Powered by Gemini AI</span>}
-            {source === "rules_fallback" && <span className="ai-source-badge fallback">Using built-in tips</span>}
-          </p>
+          <h2 className="title-with-icon"><Sparkles size={22} className="title-icon" /><span>Helpful Tips</span></h2>
+          <p>Smart ideas based on your spending this month.</p>
         </div>
-
+        <button className="secondary-button" disabled={busy} onClick={() => setInsights(null) && setBusy(true) && fetchAIInsights({ total_spent: totalSpent, monthly_income: monthlyIncome, monthly_budget: monthlyBudget, budget_remaining: budgetRemaining, highest_category: highestCategory?.category || "Food", highest_category_amount: highestCategory?.amount || 0, savings_rate: savingsRate }).then(setInsights).catch((err) => setError(err.message)).finally(() => setBusy(false))}><Sparkles size={15} style={{display:"inline-block",verticalAlign:"middle",marginRight:"4px"}} /> Get new tips</button>
       </div>
 
-      <div className="insight-hero card">
+      {error && <div className="ai-error" role="alert">{error}</div>}
 
-        <div className="big-ai-icon">
-          <Sparkles size={28} />
-        </div>
+      {busy && !insights && <p className="ai-loading" role="status">Thinking of something useful for you\u2026</p>}
 
-        <div>
-
-          <h2>
-            Your Money Tips
-          </h2>
-
-          <p>
-            These simple tips can help you understand your spending this month.
-          </p>
-
-        </div>
-
-      </div>
-
-      <div className="insights-grid">
-
-        {suggestions.map((suggestion, index) => (
-          <div
-            className="insight-card card"
-            key={index}
-          >
-
-            <div className="insight-number">
-              {index + 1}
-            </div>
-
-            <p>
-              {suggestion}
-            </p>
-
+      {insights && (
+        <div className="ai-content">
+          <div className="ai-source-badge">
+            {insights.source === "gemini" ? "AI-generated" : "Rule-based tips"} {insights.error && `(\u2014 ${insights.error})`}
           </div>
-        ))}
-
-      </div>
-
-      <div className="card recommendation-card">
-
-        <h2>One Helpful Reminder</h2>
-
-        <div className="recommendation">
-
-          <div className="recommendation-icon">
-            <Target size={22} />
-          </div>
-
-          <div>
-
-            <strong>
-              {monthlyBudget > 0
-                ? `Try to keep ${formatMoney(budgetRemaining)} or less for the rest of this month.`
-                : "Set a spending limit to see how much you have left to spend."}
-            </strong>
-
-            {monthlyBudget > 0 && <p>Money left under your spending limit: {formatMoney(budgetRemaining)}</p>}
-
-          </div>
-
+          <ul className="ai-suggestions">
+            {insights.suggestions.map((tip, index) => (
+              <li key={index}>
+                <span className="ai-bullet" aria-hidden="true">\u2726</span>
+                {tip}
+              </li>
+            ))}
+          </ul>
         </div>
-
-      </div>
-
+      )}
     </div>
   );
 }
@@ -2623,190 +2708,47 @@ function BudgetPage({
   onEditBudget,
 }) {
   return (
-    <div className="page">
-
-      <div className="card budget-manager">
-
-        <div className="budget-header">
-
-          <div>
-
-            <h2 className="title-with-icon">
-              <Target size={22} className="title-icon" />
-              <span>Spending Limit</span>
-            </h2>
-
-            <p>
-              Choose how much you want to spend this month. We will show how much is left.
-            </p>
-
-          </div>
-
-          <button
-            className="primary-button"
-            onClick={onEditBudget}
-          >
-            Choose a Spending Limit
-          </button>
-
+    <div className="page budget-page">
+      <div className="page-heading">
+        <div>
+          <h2 className="title-with-icon"><Target size={22} className="title-icon" /><span>Spending Limit</span></h2>
+          <p>Set a monthly limit to keep your spending on track.</p>
         </div>
-
-        <div className="budget-main">
-
-          <div
-            className="budget-circle"
-            style={{
-              "--budget-percent": `${budgetUsedPercent}%`,
-            }}
-          >
-
-            <div className="budget-circle-inner">
-
-              <strong>
-                {monthlyBudget > 0 ? `${budgetUsedPercent.toFixed(0)}%` : "—"}
-              </strong>
-
-              <span>{monthlyBudget > 0 ? "of your limit used" : "Set a limit to begin"}</span>
-
-            </div>
-
-          </div>
-
-          <div className="budget-numbers">
-
-            <div className="budget-number-card">
-              <span>Your spending limit</span>
-              <strong>
-                {formatMoney(monthlyBudget)}
-              </strong>
-              <small>The most you plan to spend this month</small>
-            </div>
-
-            <div className="budget-number-card">
-              <span>Money spent</span>
-              <strong>
-                {formatMoney(totalSpent)}
-              </strong>
-              <small>Added expenses this month</small>
-            </div>
-
-            <div className="budget-number-card">
-              <span>Money left</span>
-              <strong>
-                {formatMoney(budgetRemaining)}
-              </strong>
-              <small>What you can still spend</small>
-            </div>
-
-            <div className="budget-number-card">
-              <span>How it is going</span>
-              <strong
-                className={
-                  budgetUsedPercent >= 100
-                    ? "danger-text"
-                    : "success-text"
-                }
-              >
-                  {monthlyBudget <= 0
-                    ? "Choose a limit"
-                    : budgetUsedPercent >= 100
-                      ? "Limit reached"
-                      : "Within your limit"}
-              </strong>
-            </div>
-
-          </div>
-
-        </div>
-
+        <button className="primary-button" onClick={onEditBudget}>Change Limit</button>
       </div>
 
-      <div className="card category-budget-guide">
-
-        <div className="card-header simple">
-
-          <div>
-            <h2>Spending by Type</h2>
-
-            <p>
-              Each bar shows how much of your limit went to that type of spending.
-            </p>
+      <div className="budget-overview">
+        <div className="budget-circle" style={{ "--used-pct": budgetUsedPercent }}>
+          <div className="budget-circle-inner">
+            <strong>{formatMoney(budgetRemaining)}</strong>
+            <span>left this month</span>
           </div>
-
         </div>
-
-        <CategoryBudgetRows
-          categoryTotals={categoryTotals}
-          monthlyBudget={monthlyBudget}
-        />
-
+        <div className="budget-stats">
+          <div><span>Spending limit</span><strong>{formatMoney(monthlyBudget || 0)}</strong></div>
+          <div><span>Money spent</span><strong>{formatMoney(totalSpent)}</strong></div>
+          <div><span>Used</span><strong>{budgetUsedPercent.toFixed(1)}%</strong></div>
+        </div>
       </div>
 
-    </div>
-  );
-}
-
-/* =========================================================
-   CATEGORY BUDGET ROWS
-========================================================= */
-
-function CategoryBudgetRows({
-  categoryTotals,
-  monthlyBudget,
-}) {
-  return (
-    <div className="category-budget-list">
-
-      {Object.keys(categoryTotals).map((category) => {
-
-        const amount =
-          categoryTotals[category] || 0;
-
-        const percentage =
-          monthlyBudget > 0
-            ? Math.min(
-                (amount / monthlyBudget) * 100,
-                100
-              )
-            : 0;
-
-        return (
-          <div
-            className="budget-category-row"
-            key={category}
-          >
-
-            <div className="budget-category-label">
-
-              <strong>
-                {category}
-              </strong>
-
-              <span>
-                {formatMoney(amount)}
-              </span>
-
-            </div>
-
-            <div className="budget-category-bar">
-
-              <div
-                className="budget-category-fill"
-                style={{
-                  width: `${percentage}%`,
-                }}
-              />
-
-            </div>
-
-            <strong className="budget-category-percent">
-              {percentage.toFixed(0)}%
-            </strong>
-
+      {monthlyBudget > 0 && (
+        <section className="card budget-breakdown">
+          <div className="card-header"><div><h3>By group</h3><p>How much of your limit each group used.</p></div></div>
+          <div className="budget-breakdown-list">
+            {Object.entries(categoryTotals).map(([name, amount]) => {
+              const pct = monthlyBudget > 0 ? (amount / monthlyBudget) * 100 : 0;
+              return (
+                <div className="budget-breakdown-row" key={name}>
+                  <div className="budget-breakdown-name"><span className="budget-breakdown-dot" style={{ background: `hsl(${name.split("").reduce((a,c)=>a+c.charCodeAt(0),0)*37%360} 58% 48%)` }} />{name}</div>
+                  <div className="budget-breakdown-bar"><div className="budget-breakdown-fill" style={{ width: `${Math.min(pct, 100)}%` }} /></div>
+                  <strong>{formatMoney(amount)}</strong>
+                  <span>{pct.toFixed(1)}%</span>
+                </div>
+              );
+            })}
           </div>
-        );
-      })}
-
+        </section>
+      )}
     </div>
   );
 }
@@ -2822,126 +2764,157 @@ function SavingsGoalsPage({
   const percentage =
     savingsGoal.target > 0
       ? Math.min(
-          (savingsGoal.saved /
-            savingsGoal.target) *
-            100,
+          (savingsGoal.saved / savingsGoal.target) * 100,
           100
         )
       : 0;
+  const remaining = Math.max(savingsGoal.target - savingsGoal.saved, 0);
 
   return (
-    <div className="page">
-
+    <div className="page goals-page">
       <div className="page-heading">
-
         <div>
-          <h2 className="title-with-icon">
-            <Trophy size={22} className="title-icon trophy-color" />
-            <span>My Savings Goal</span>
-          </h2>
-
-          <p>
-            Pick something you want to save for and watch your progress grow.
-          </p>
+          <h2 className="title-with-icon"><Trophy size={22} className="title-icon trophy-color" /><span>Savings Goal</span></h2>
+          <p>Set a goal and track your progress.</p>
         </div>
-
-        <button
-          className="primary-button"
-          onClick={onEditGoal}
-        >
-          Change Goal
-        </button>
-
+        <button className="primary-button" onClick={onEditGoal}>{savingsGoal.target > 0 ? "Change Goal" : "Set a Goal"}</button>
       </div>
 
-      <div className="goal-large card">
-
-        <div className="goal-large-icon">
-          <Trophy size={42} />
+      <div className="card savings-goal-detail">
+        <div className="savings-goal-main">
+          <h3>{savingsGoal.name}</h3>
+          <div className="savings-goal-progress">
+            <div className="progress-track">
+              <div className="progress-fill" style={{ width: `${percentage}%` }} />
+            </div>
+            <div className="goal-stats">
+              <span>{formatMoney(savingsGoal.saved)} saved</span>
+              <strong className="goal-pct-badge">{percentage.toFixed(0)}%</strong>
+              <span>{formatMoney(remaining)} remaining</span>
+            </div>
+          </div>
+          <p className="savings-goal-target">Target: {formatMoney(savingsGoal.target)}</p>
         </div>
-
-        <h2>{savingsGoal.name}</h2>
-
-        <p>
-          {savingsGoal.target > 0
-            ? `${formatMoney(savingsGoal.saved)} saved out of ${formatMoney(savingsGoal.target)}`
-            : "Choose what you are saving for and how much you need."}
-        </p>
-
-        <div className="large-progress">
-
-          <div
-            className="large-progress-fill"
-            style={{
-              width: `${percentage}%`,
-            }}
-          />
-        </div>
-
-        <strong className="goal-large-percent">
-          {percentage.toFixed(0)}%
-        </strong>
-        <p>{savingsGoal.target > 0 ? "This is how much of your goal you have saved." : "Your progress will show here after you set a goal."}</p>
-
       </div>
 
+      <div className="card savings-tips">
+        <h3>Tips to reach your goal</h3>
+        <ul>
+          <li>Add income entries so you see exactly what comes in each month.</li>
+          <li>Set a spending limit that leaves room for your savings target.</li>
+          <li>Check the Analytics page to find groups where you can spend less.</li>
+        </ul>
+      </div>
     </div>
   );
 }
 
 /* =========================================================
-   SETTINGS
+   SETTINGS PAGE
 ========================================================= */
 
-function SettingsPage({ monthlyIncome, usingSavedIncomeSetting }) {
+function SettingsPage({
+  monthlyIncome,
+  usingSavedIncomeSetting,
+  expenseCategories,
+  incomeCategories,
+  onEditCategory,
+  onToggleCategoryActive,
+  mfaEnabled,
+  onSessionCleared,
+}) {
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [mfaMessage, setMfaMessage] = useState("");
+
+  const handleMfaAction = async (action) => {
+    setMfaBusy(true);
+    setMfaMessage("");
+    try {
+      if (action === "disable") {
+        await apiRequest("/auth/mfa/disable", { method: "POST" });
+        setMfaMessage("Two-factor authentication disabled. Please sign in again.");
+        onSessionCleared();
+      } else {
+        const secret = await apiRequest("/auth/mfa/enroll", { method: "POST" });
+        setMfaMessage("Scan the QR code with your authenticator app, then enter the 6-digit code to confirm.");
+        // Show modal or redirect to MFA confirmation
+      }
+    } catch (error) {
+      setMfaMessage(error.message || "Could not update two-factor authentication.");
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
   return (
-    <div className="page">
-
+    <div className="page settings-page">
       <div className="page-heading">
-
         <div>
-          <h2 className="title-with-icon">
-            <Settings size={22} className="title-icon" />
-            <span>Settings</span>
-          </h2>
-
-          <p>
-            Update the information used to work out your monthly totals.
-          </p>
+          <h2 className="title-with-icon"><Settings size={22} className="title-icon" /><span>Settings</span></h2>
+          <p>Manage your categories, income setting, and security.</p>
         </div>
-
       </div>
 
-      <div className="settings-grid">
+      <section className="card settings-section">
+        <div className="settings-section-title"><h3>Money received setting</h3></div>
+        <p className="settings-note">
+          {usingSavedIncomeSetting
+            ? `Using saved monthly income: \u20b9${Number(monthlyIncome || 0).toLocaleString("en-IN")}. Add income entries to override.`
+            : "No income entries for the current month. Add income entries or set a saved amount below."
+          }
+        </p>
+        <label>Saved monthly income (optional)<input type="number" min="0" step="0.01" placeholder="For example, 50000" value={monthlyIncome} onChange={(event) => apiRequest("/privacy/profile", { method: "PATCH", body: JSON.stringify({ monthly_income: event.target.value }) }).then((u) => { window.location.reload(); })} /></label>
+      </section>
 
-        <div className="card settings-card">
-
-          <h2>Your Account</h2>
-
-          <div className="profile-large">
-
-            <div className="profile-avatar large">
-              S
+      <section className="card settings-section">
+        <div className="settings-section-title"><h3>Spending groups</h3></div>
+        <p className="settings-note">Rename, describe, or hide groups. Hidden groups keep their entries but won't appear in forms.</p>
+        <div className="category-list">
+          {expenseCategories.map((category) => (
+            <div className="category-row" key={category.id}>
+              <span>{CATEGORY_ICONS[category.name] || <Package size={15} />} <strong>{category.name}</strong></span>
+              <div className="category-row-actions">
+                <button className="secondary-button" onClick={() => onEditCategory(category)}>Edit</button>
+                <button className={category.is_active ? "secondary-button" : "secondary-button ghost"} onClick={() => onToggleCategoryActive(category)}>
+                  {category.is_active ? "Hide" : "Show"}
+                </button>
+              </div>
             </div>
-
-            <div>
-              <strong>Your account</strong>
-              <span>Your personal account</span>
+          ))}
+          {incomeCategories.map((category) => (
+            <div className="category-row" key={category.id}>
+              <span>{INCOME_ICONS[category.name] || <HandCoins size={15} />} <strong>{category.name}</strong> <small>(Income)</small></span>
+              <div className="category-row-actions">
+                <button className="secondary-button" onClick={() => onEditCategory(category)}>Edit</button>
+                <button className={category.is_active ? "secondary-button" : "secondary-button ghost"} onClick={() => onToggleCategoryActive(category)}>
+                  {category.is_active ? "Hide" : "Show"}
+                </button>
+              </div>
             </div>
-
-          </div>
-
+          ))}
         </div>
-
-        <div className="card settings-card">
-          <h2>Money Coming In</h2>
-          <p>Add each payment you receive on the My Spending page. Your monthly total is worked out from those saved entries.</p>
-          <div className="settings-income-total"><span>{usingSavedIncomeSetting ? "Saved monthly income amount" : "Money received this month"}</span><strong>{formatMoney(monthlyIncome)}</strong></div>
-          <p className="settings-note">{usingSavedIncomeSetting ? "This is your saved monthly amount. It is not shown as a dated income entry in a category." : "This total changes when you add, edit, or remove an income entry."}</p>
+        <div className="button-group">
+          <button className="secondary-button" onClick={() => onEditCategory({ kind: "expense" })}><Plus size={14} /> Add spending group</button>
+          <button className="secondary-button" onClick={() => onEditCategory({ kind: "income" })}><Plus size={14} /> Add income group</button>
         </div>
+      </section>
 
-      </div>
+      <section className="card settings-section">
+        <div className="settings-section-title"><h3>Two-factor authentication</h3></div>
+        <p className="settings-note">Protect your account with a 6-digit code from an authenticator app (Google Authenticator, Authy, 1Password, etc.).</p>
+        <div className="mfa-status">
+          <strong>{mfaEnabled ? "Enabled" : "Disabled"}</strong>
+        </div>
+        {mfaMessage && <p className="settings-note">{mfaMessage}</p>}
+        <button className={mfaEnabled ? "danger-button" : "primary-button"} onClick={() => handleMfaAction(mfaEnabled ? "disable" : "enable")} disabled={mfaBusy}>
+          {mfaBusy ? "Updating\u2026" : mfaEnabled ? "Disable 2FA" : "Enable 2FA"}
+        </button>
+      </section>
 
+      <section className="card settings-section">
+        <div className="settings-section-title"><h3>Account</h3></div>
+        <p className="settings-note">To permanently delete your account and all its records, open the Privacy Centre from the sidebar.</p>
+      </section>
     </div>
   );
 }
@@ -2950,43 +2923,16 @@ function SettingsPage({ monthlyIncome, usingSavedIncomeSetting }) {
    MODAL
 ========================================================= */
 
-function Modal({
-  title,
-  onClose,
-  children,
-}) {
+function Modal({ title, onClose, children }) {
   return (
-    <div
-      className="modal-overlay"
-      onMouseDown={(event) => {
-        if (
-          event.target === event.currentTarget
-        ) {
-          onClose();
-        }
-      }}
-    >
-
-      <div className="modal">
-
-        <div className="modal-header">
-
-          <h2>{title}</h2>
-
-          <button
-            className="modal-close"
-            onClick={onClose}
-            title="Close"
-          >
-            <X size={18} />
-          </button>
-
-        </div>
-
+    <div className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+        <header className="modal-header">
+          <h2 id="modal-title">{title}</h2>
+          <button className="modal-close" type="button" onClick={onClose} aria-label="Close"><X size={18} /></button>
+        </header>
         {children}
-
       </div>
-
     </div>
   );
 }

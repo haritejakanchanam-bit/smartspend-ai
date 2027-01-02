@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import os
+import re
 import smtplib
 import ssl
 import urllib.error
@@ -17,10 +19,19 @@ from sqlalchemy import and_, or_, select
 
 from .models.privacy import NotificationOutbox
 
+logger = logging.getLogger("notifications")
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_DOT_DOT_RE = re.compile(r"\.\.")
+
 
 def _fernet() -> Fernet | None:
     key = os.getenv("OUTBOX_ENCRYPTION_KEY", "").strip()
     if not key:
+        logger.warning(
+            "OUTBOX_ENCRYPTION_KEY is not configured; email outbox is disabled and "
+            "queued emails cannot be encrypted or delivered."
+        )
         return None
     try:
         return Fernet(key.encode("ascii"))
@@ -30,6 +41,22 @@ def _fernet() -> Fernet | None:
 
 def notification_storage_ready() -> bool:
     return _fernet() is not None
+
+
+def _validate_email_address(email: str) -> str:
+    """Validate and normalize a recipient email address.
+
+    Returns the normalized (lowercased, stripped) address.
+    Raises ValueError if the address is malformed.
+    """
+    if not email or not isinstance(email, str):
+        raise ValueError("Recipient email address is required")
+    normalized = email.strip().lower()
+    if not _EMAIL_RE.match(normalized):
+        raise ValueError("Invalid recipient email address format")
+    if _DOT_DOT_RE.search(normalized):
+        raise ValueError("Invalid recipient email address format")
+    return normalized
 
 
 def render_email_template(event_type: str, **context: str) -> tuple[str, str, str]:
@@ -49,7 +76,7 @@ def render_email_template(event_type: str, **context: str) -> tuple[str, str, st
         "password_changed": (
             "Your SmartSpend AI password was changed",
             "Your SmartSpend AI password was updated and all active sessions were signed out. If you did not make this change, reset your password immediately.",
-            "<p>Your <strong>SmartSpend AI</strong> password was updated and all active sessions were signed out.</p><p>If you did not make this change, reset your password immediately.</p>",
+            "<p>Your <strong>SmartSpend AI</strong> password was updated and all active sessions were signed out.</p><p>If you did not make this change, you can safely ignore this message.</p>",
         ),
         "email_change": (
             "Confirm your new SmartSpend AI email address",
@@ -193,6 +220,7 @@ def _send_via_resend(recipient: str, subject: str, body: str, html_body: str | N
 
 
 def send_email(recipient: str, subject: str, body: str, html_body: str | None = None):
+    recipient = _validate_email_address(recipient)
     provider = os.getenv("EMAIL_PROVIDER", "").strip().lower()
     if provider == "smtp":
         return _send_via_smtp(recipient, subject, body, html_body)
@@ -273,8 +301,9 @@ def get_outbox_metrics(db_factory) -> dict[str, Any]:
     from sqlalchemy import func, select
     from datetime import datetime, timezone
 
-    db = db_factory()
+    db = None
     try:
+        db = db_factory()
         # Count by status
         status_counts = db.execute(
             select(NotificationOutbox.status, func.count(NotificationOutbox.id))
@@ -305,9 +334,11 @@ def get_outbox_metrics(db_factory) -> dict[str, Any]:
             "blocked_count": blocked_count,
             "total_pending": counts.get("pending", 0) + counts.get("sending", 0),
         }
-    except Exception as exc:
+    except Exception:
         import logging
         logging.getLogger("notifications").exception("Failed to get outbox metrics")
-        return {"error": str(exc)}
+        # Never surface raw exception text (may contain connection details) to callers.
+        return {"error": "metrics_unavailable"}
     finally:
-        db.close()
+        if db is not None:
+            db.close()

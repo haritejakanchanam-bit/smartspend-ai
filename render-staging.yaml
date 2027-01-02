@@ -80,7 +80,7 @@ services:
 
       - key: AUTH_COOKIE_SAMESITE
         value: "none"
-        # Staging: "none" required for cross-site cookie delivery (Netlify frontend -> Render backend)
+        # Cross-site staging (separate Netlify/Render origins) requires "none" with Secure cookies (ported from origin/staging)
 
       - key: ALLOW_LEGACY_BEARER_AUTH
         value: "false"

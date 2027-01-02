@@ -23,6 +23,21 @@ from urllib.parse import urlparse
 
 from sqlalchemy.engine import make_url
 
+# Optional R2 upload integration (degrades gracefully when R2 not configured)
+try:
+    from scripts.r2_uploader import (
+        R2Error,
+        create_r2_uploader,
+        upload_encrypted_backup_to_r2,
+    )
+    R2_UPLOAD_AVAILABLE = True
+except ImportError:
+    R2_UPLOAD_AVAILABLE = False
+
+    class R2Error(Exception):  # type: ignore[no-redef]
+        """Placeholder so the except clause below still references a name."""
+        pass
+
 # Configure secure logging
 logging.basicConfig(
     level=logging.INFO,
@@ -389,6 +404,10 @@ def create_backup(
             backup_id,
         )
 
+        # Compute SHA-256 and size of the encrypted file for integrity verification.
+        encrypted_size = encrypted_path.stat().st_size
+        encrypted_sha256 = hashlib.sha256(encrypted_path.read_bytes()).hexdigest()
+
         # Build final metadata (includes monitoring fields for H3)
         metadata = {
             "backup_id": backup_id,
@@ -397,6 +416,8 @@ def create_backup(
             "file_name": dump_filename,
             "size_bytes": verification_info["size_bytes"],
             "sha256": verification_info["sha256"],
+            "encrypted_size_bytes": encrypted_size,
+            "encrypted_sha256": encrypted_sha256,
             "toc_entries_count": verification_info["toc_entries_count"],
             "database_host": conn_params["host"],
             "database_name": conn_params["dbname"],
@@ -446,6 +467,133 @@ def create_backup(
         raise
 
 
+def create_backup_and_upload_to_r2(
+    output_dir: Path,
+    database_url: Optional[str] = None,
+    pg_dump_path: Optional[str] = None,
+    pg_restore_path: Optional[str] = None,
+    skip_connectivity_check: bool = False,
+    skip_restore_verification: bool = False,
+    app_env: Optional[str] = None,
+) -> Tuple[Path, Path, Dict[str, Any]]:
+    """Create an encrypted backup and upload it to Cloudflare R2.
+
+    Orchestrates the full backup chain:
+
+    1. Create PostgreSQL dump via :func:`create_backup`.
+    2. Persist a companion manifest alongside the encrypted backup
+       (includes local SHA-256, object key, upload status).
+    3. Upload the encrypted object to R2 via :func:`upload_encrypted_backup_to_r2`
+       with SHA-256 metadata, post-upload verification, and retry.
+    4. Update the manifest with remote verification results.
+
+    Remote backup success is never reported until post-upload verification
+    succeeds. The local backup is preserved regardless of upload outcome so
+    a failed upload never destroys the only copy. Upload keys embed a unique
+    backup id and random suffix, so an existing object is never overwritten.
+
+    Returns (dump_path, meta_path, manifest) where manifest["r2_upload"]
+    reflects the upload outcome.
+    """
+    if not R2_UPLOAD_AVAILABLE:
+        raise BackupError(
+            "R2 upload module is not available; cannot perform R2 backup.",
+            exit_code=1,
+        )
+
+    app_env = app_env or os.getenv("APP_ENV", "development")
+
+    # Step 1: create the local encrypted backup and its metadata.
+    dump_path, meta_path, metadata = create_backup(
+        output_dir=output_dir,
+        database_url=database_url,
+        pg_dump_path=pg_dump_path,
+        pg_restore_path=pg_restore_path,
+        skip_connectivity_check=skip_connectivity_check,
+        skip_restore_verification=skip_restore_verification,
+    )
+
+    encrypted_path = dump_path.parent / f"{dump_path.stem}.enc"
+    backup_id = metadata["backup_id"]
+
+    # Companion manifest (initially local-only, upload status pending).
+    # local_sha256 is the SHA-256 of the encrypted file for integrity verification.
+    manifest = {
+        "backup_id": backup_id,
+        "manifest_created_at_utc": metadata["created_at_utc"],
+        "encrypted_file": encrypted_path.name,
+        "local_sha256": metadata.get("encrypted_sha256", metadata["sha256"]),
+        "size_bytes": metadata.get("encrypted_size_bytes", metadata["size_bytes"]),
+        "r2_upload": {
+            "status": "pending",
+            "bucket": None,
+            "object_key": None,
+            "remote_size": None,
+            "sha256_remote_etag": None,
+        },
+        "integrity": dict(metadata.get("integrity", {})),
+        "status": "completed",
+    }
+
+    # Step 2: attempt R2 upload. Never report remote success until verified.
+    r2_config = create_r2_uploader(app_env=app_env)
+    if r2_config is None:
+        # R2 not configured or rejected: preserve local backup, record pending.
+        manifest["r2_upload"]["status"] = "skipped_not_configured"
+        manifest["status"] = "completed_local_only"
+        with meta_path.open("w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
+        logger.warning(
+            "R2 upload skipped: R2 not configured or rejected for environment %s. "
+            "Local backup preserved at %s", app_env, encrypted_path
+        )
+        return dump_path, meta_path, manifest
+
+    try:
+        upload_result = upload_encrypted_backup_to_r2(
+            encrypted_path=encrypted_path,
+            r2_config=r2_config,
+            backup_id=backup_id,
+        )
+        remote = upload_result["metadata"]
+
+        # Step 3: record verified remote results in the manifest.
+        manifest["r2_upload"] = {
+            "status": remote.get("status", "completed"),
+            "bucket": r2_config["bucket"],
+            "object_key": remote["r2_object_key"],
+            "remote_size": remote["remote_size"],
+            "sha256_remote_etag": remote["local_sha256"],
+        }
+        manifest["status"] = "completed"
+        with meta_path.open("w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
+
+        logger.info(
+            "Backup uploaded and verified: %s -> s3://%s/%s",
+            encrypted_path, r2_config["bucket"], remote["r2_object_key"],
+        )
+    except R2Error as exc:  # noqa: F821  (imported below)
+        # Upload failed: local backup is preserved. Manifest records failure
+        # so operators can retry without losing the only copy.
+        manifest["r2_upload"] = {
+            "status": "failed",
+            "bucket": r2_config["bucket"],
+            "object_key": None,
+            "remote_size": None,
+            "error": str(exc),
+        }
+        manifest["status"] = "completed_local_only"
+        with meta_path.open("w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
+        logger.error(
+            "R2 upload failed (local backup preserved): %s", exc
+        )
+        return dump_path, meta_path, manifest
+
+    return dump_path, meta_path, manifest
+
+
 def main() -> int:
     """CLI entrypoint for database backup creation."""
     parser = argparse.ArgumentParser(description="SmartSpend AI PostgreSQL Backup Script")
@@ -483,18 +631,42 @@ def main() -> int:
         action="store_true",
         help="Skip pg_restore TOC verification.",
     )
+    parser.add_argument(
+        "--app-env",
+        type=str,
+        default=None,
+        help="Deployment environment for bucket validation "
+        "(defaults to APP_ENV env var, then 'development').",
+    )
+    parser.add_argument(
+        "--r2-upload",
+        action="store_true",
+        help="Upload the encrypted backup to Cloudflare R2 after creation. "
+        "Requires CLOUDFLARE_R2_* environment variables.",
+    )
 
     args = parser.parse_args()
 
     try:
-        dump_file, meta_file, meta = create_backup(
-            output_dir=args.output_dir,
-            database_url=args.database_url,
-            pg_dump_path=args.pg_dump_path,
-            pg_restore_path=args.pg_restore_path,
-            skip_connectivity_check=args.skip_connectivity_check,
-            skip_restore_verification=args.skip_restore_verification,
-        )
+        if args.r2_upload:
+            dump_file, meta_file, meta = create_backup_and_upload_to_r2(
+                output_dir=args.output_dir,
+                database_url=args.database_url,
+                pg_dump_path=args.pg_dump_path,
+                pg_restore_path=args.pg_restore_path,
+                skip_connectivity_check=args.skip_connectivity_check,
+                skip_restore_verification=args.skip_restore_verification,
+                app_env=args.app_env,
+            )
+        else:
+            dump_file, meta_file, meta = create_backup(
+                output_dir=args.output_dir,
+                database_url=args.database_url,
+                pg_dump_path=args.pg_dump_path,
+                pg_restore_path=args.pg_restore_path,
+                skip_connectivity_check=args.skip_connectivity_check,
+                skip_restore_verification=args.skip_restore_verification,
+            )
         print(json.dumps(meta, indent=2))
         return 0
     except BackupError as exc:

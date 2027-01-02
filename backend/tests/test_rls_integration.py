@@ -1,22 +1,27 @@
 """PostgreSQL 14 RLS enforcement tests using smartspend_rls_test role."""
 
 import os
+import uuid
 import pytest
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
+from concurrent.futures import ThreadPoolExecutor
+from app.mfa import _consume_totp_step
 
-# Test database URL for smartspend_rls_test role
-RLS_TEST_DATABASE_URL = os.getenv(
-    "RLS_TEST_DATABASE_URL",
-    "postgresql://smartspend_rls_test:temporary_test_password@127.0.0.1:5432/smartspend_test"
-)
+from db_safety import DatabaseSafetyError, get_validated_integration_urls
 
-ADMIN_DATABASE_URL = os.getenv(
-    "ADMIN_DATABASE_URL",
-    "postgresql://smartspend_test:temporary_test_password@127.0.0.1:5432/smartspend_test"
-)
+if os.getenv("SMARTSPEND_PG_INTEGRATION", "").strip() != "1":
+    pytest.skip(
+        "PostgreSQL RLS integration tests require SMARTSPEND_PG_INTEGRATION=1 and a dedicated database.",
+        allow_module_level=True,
+    )
+
+try:
+    ADMIN_DATABASE_URL, RLS_TEST_DATABASE_URL = get_validated_integration_urls(require_rls_role=True)
+except DatabaseSafetyError as exc:
+    pytest.fail(f"Refusing unsafe PostgreSQL integration target: {exc}", pytrace=False)
 
 
 @pytest.fixture(scope="module")
@@ -41,6 +46,23 @@ def admin_db(admin_engine):
     with Session(admin_engine) as session:
         yield session
         session.rollback()
+
+
+@pytest.fixture(autouse=True)
+def _cleanup_created_users(admin_engine):
+    """Delete committed fixture users (@example.com) after each test.
+
+    These tests run only against a dedicated disposable database
+    (enforced by db_safety opt-in) and several create+commit users;
+    without cleanup they accumulate across runs.
+    """
+    yield
+    with admin_engine.begin() as conn:
+        conn.execute(text(
+            "DELETE FROM security_audit_logs WHERE user_id IN "
+            "(SELECT id FROM users WHERE email LIKE '%@example.com')"
+        ))
+        conn.execute(text("DELETE FROM users WHERE email LIKE '%@example.com'"))
 
 
 def set_user_context(db: Session, user_id: int | None):
@@ -622,3 +644,120 @@ class TestPostgreSQL14Compatibility:
 
     def test_no_postgres15_syntax(self):
         pass
+
+
+class TestMission3PostgresSecurity:
+    def test_privacy_erasure_function_anonymizes_only_session_bound_account(self, db, admin_db):
+        user_id = create_test_user(admin_db, "privacy_erasure@example.com")
+        request_id = str(uuid.uuid4())
+        admin_db.execute(text("""
+            INSERT INTO privacy_requests (id, user_id, request_type, status, message)
+            VALUES (:request_id, :uid, 'erasure', 'approved', 'synthetic request')
+        """), {"request_id": request_id, "uid": user_id})
+        admin_db.commit()
+
+        set_user_context(db, user_id + 100000000)
+        with pytest.raises(Exception):
+            db.execute(text(
+                "SELECT auth_complete_privacy_erasure(:uid, :request_id)"
+            ), {"uid": user_id, "request_id": request_id})
+        db.rollback()
+
+        set_user_context(db, user_id)
+        deleted = db.execute(text(
+            "SELECT auth_complete_privacy_erasure(:uid, :request_id)"
+        ), {"uid": user_id, "request_id": request_id}).scalar_one()
+        assert deleted is True
+        assert db.execute(text(
+            "SELECT count(*) FROM users WHERE id=:uid"
+        ), {"uid": user_id}).scalar_one() == 0
+
+    def test_user_cannot_read_another_users_financial_rows(self, db, admin_db):
+        owner_id = create_test_user(admin_db, "rls_owner@example.com")
+        other_id = create_test_user(admin_db, "rls_other@example.com")
+        admin_db.execute(text("""
+            INSERT INTO expenses (user_id, amount, category, transaction_date)
+            VALUES (:uid, 77.25, 'Private', CURRENT_DATE)
+        """), {"uid": other_id})
+        admin_db.commit()
+        set_user_context(db, owner_id)
+        visible = db.execute(text(
+            "SELECT user_id, amount FROM expenses"
+        )).all()
+        assert all(row.user_id == owner_id for row in visible)
+        assert not any(row.user_id == other_id for row in visible)
+
+    def test_mfa_replay_counter_column_and_atomic_replay_protection(self, rls_engine, admin_db):
+        user_id = create_test_user(admin_db, "mfa_replay@example.com")
+        has_column = admin_db.execute(text(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema='public' AND table_name='users' "
+            "AND column_name='mfa_last_totp_step')"
+        )).scalar()
+        assert has_column, "migration 013 replay counter column was not applied"
+
+        counter = 987654
+
+        def consume():
+            with Session(rls_engine) as session:
+                accepted = _consume_totp_step(session, user_id, counter)
+                session.commit()
+                return accepted
+
+        # Both requests race against the same previously unused step. The
+        # conditional UPDATE must serialize them so exactly one succeeds.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(lambda _: consume(), range(2)))
+        assert sorted(outcomes) == [False, True]
+        assert admin_db.execute(text(
+            "SELECT mfa_last_totp_step FROM users WHERE id=:uid"
+        ), {"uid": user_id}).scalar_one() == counter
+
+    def test_migration_015_exposes_only_enabled_users_encrypted_mfa_value(self, db, admin_db):
+        user_id = create_test_user(admin_db, "mfa_secret_lookup@example.com")
+        admin_db.execute(text(
+            "UPDATE users SET mfa_enabled=true, mfa_secret_encrypted='ciphertext' WHERE id=:uid"
+        ), {"uid": user_id})
+        admin_db.commit()
+        available = db.execute(text(
+            "SELECT auth_get_mfa_secret_for_login(:uid)"
+        ), {"uid": user_id}).scalar_one()
+        assert available == "ciphertext"
+        assert db.execute(text(
+            "SELECT auth_get_mfa_secret_for_login(:uid)"
+        ), {"uid": user_id + 100000000}).scalar_one_or_none() is None
+        public_execute = db.execute(text("""
+            SELECT EXISTS (
+                SELECT 1
+                FROM pg_proc p
+                CROSS JOIN LATERAL aclexplode(
+                    COALESCE(p.proacl, acldefault('f', p.proowner))
+                ) acl
+                WHERE p.oid = 'auth_get_mfa_secret_for_login(integer)'::regprocedure
+                  AND acl.grantee = 0
+                  AND acl.privilege_type = 'EXECUTE'
+            )
+        """)).scalar()
+        assert public_execute is False
+
+
+class TestMigration012AccountDeletion:
+    """Test that account deletion flows work correctly with new restrictions."""
+
+    def test_account_deletion_requires_controlled_flow(self, db, admin_db):
+        user_id = create_test_user(admin_db, "account_delete_flow@example.com")
+        exists_before = admin_db.execute(
+            text("SELECT COUNT(*) FROM users WHERE id = :uid"), {"uid": user_id}
+        ).scalar()
+        assert exists_before == 1
+
+        is_security_definer = db.execute(text(
+            "SELECT prosecdef FROM pg_proc WHERE proname = 'auth_update_user_password'"
+        )).scalar()
+        assert is_security_definer, "auth_update_user_password should be SECURITY DEFINER"
+
+        no_direct_delete = db.execute(text("""
+            SELECT COUNT(*) FROM information_schema.table_privileges
+            WHERE table_name = 'users' AND privilege_type = 'DELETE' AND grantee = 'smartspend_rls_test'
+        """)).scalar() == 0
+        assert no_direct_delete, "smartspend_rls_test should not have direct DELETE on users"

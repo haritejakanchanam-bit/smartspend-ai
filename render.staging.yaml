@@ -1,12 +1,17 @@
+
+# Separate staging API service.
+# Use api-staging.smartspend.ai for the API and
+# app-staging.smartspend.ai for the staging frontend.
+# Never connect staging to the production database.
+
 services:
   # Staging Backend API Service
   - type: web
     name: smartspend-api-staging
     runtime: docker
-    branch: staging
+    plan: free
     region: singapore
     autoDeployTrigger: "off"
-    plan: free
     dockerfilePath: ./backend/Dockerfile
     dockerContext: .
     healthCheckPath: /health/ready

@@ -1,7 +1,8 @@
 """Gemini AI client and insights generation service.
 
-Calls Google Gemini API (gemini-1.5-flash) to generate personalized financial tips.
-Falls back gracefully to deterministic rule-based tips if unconfigured or on failure.
+Calls Google Gemini API to generate personalized financial tips.
+Supports configurable model via GEMINI_MODEL env var; falls back gracefully
+to deterministic rule-based tips if unconfigured or on failure.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import json
 import logging
 import os
 import ssl
+import time
 import urllib.error
 import urllib.request
 from typing import Any
@@ -18,8 +20,20 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger("ai_insights")
 
-GEMINI_API_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent"
+# Default Gemini model; can be overridden with GEMINI_MODEL env var.
+# Supported values per Google documentation:
+#   gemini-1.5-flash (fast, efficient)
+#   gemini-1.5-flash-8b (compact, lower latency)
+#   gemini-1.5-pro (highest performance)
+# See: https://ai.google.dev/gemini-api/docs/models
+GEMINI_DEFAULT_MODEL = "gemini-1.5-flash"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", GEMINI_DEFAULT_MODEL).strip()
+GEMINI_API_ENDPOINT = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent"
 REQUEST_TIMEOUT_SECONDS = 10.0
+MAX_GEMINI_RETRIES = 2
+GEMINI_RETRY_DELAY_SECONDS = 2
+# HTTP status codes that indicate a transient failure worth retrying.
+GEMINI_RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 
 
 class InsightsRequest(BaseModel):
@@ -117,83 +131,127 @@ def get_gemini_insights(req: InsightsRequest) -> InsightsResponse:
         "x-goog-api-key": api_key,
     }
 
-    try:
-        req_data = json.dumps(request_payload).encode("utf-8")
-        http_req = urllib.request.Request(url, data=req_data, headers=headers, method="POST")
-        context = ssl.create_default_context()
+    req_data = json.dumps(request_payload).encode("utf-8")
+    context = ssl.create_default_context()
+    last_error: str | None = None
 
-        with urllib.request.urlopen(http_req, timeout=REQUEST_TIMEOUT_SECONDS, context=context) as resp:
-            if resp.status != 200:
-                logger.warning("Gemini API HTTP %s response", resp.status)
+    for attempt in range(1, MAX_GEMINI_RETRIES + 1):
+        try:
+            http_req = urllib.request.Request(url, data=req_data, headers=headers, method="POST")
+            with urllib.request.urlopen(http_req, timeout=REQUEST_TIMEOUT_SECONDS, context=context) as resp:
+                if resp.status != 200:
+                    logger.warning("Gemini API HTTP %s response (attempt %d/%d)", resp.status, attempt, MAX_GEMINI_RETRIES)
+                    last_error = f"Gemini API returned status {resp.status}"
+                    if resp.status in GEMINI_RETRYABLE_STATUS_CODES and attempt < MAX_GEMINI_RETRIES:
+                        time.sleep(GEMINI_RETRY_DELAY_SECONDS)
+                        continue
+                    return InsightsResponse(
+                        suggestions=generate_rule_based_suggestions(req),
+                        source="rules_fallback",
+                        error=last_error,
+                    )
+
+                body = resp.read().decode("utf-8")
+                data = json.loads(body)
+
+                # Parse response text
+                candidates = data.get("candidates", [])
+                if not candidates:
+                    logger.warning("Gemini API returned no candidates (attempt %d/%d)", attempt, MAX_GEMINI_RETRIES)
+                    last_error = "No candidates in Gemini response"
+                    if attempt < MAX_GEMINI_RETRIES:
+                        time.sleep(GEMINI_RETRY_DELAY_SECONDS)
+                        continue
+                    return InsightsResponse(
+                        suggestions=generate_rule_based_suggestions(req),
+                        source="rules_fallback",
+                        error=last_error,
+                    )
+
+                text_content = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "").strip()
+
+                # Clean potential markdown wrapping (e.g. ```json ... ```)
+                if text_content.startswith("```"):
+                    lines = text_content.splitlines()
+                    if lines[0].startswith("```"):
+                        lines = lines[1:]
+                    if lines and lines[-1].startswith("```"):
+                        lines = lines[:-1]
+                    text_content = "\n".join(lines).strip()
+
+                suggestions = json.loads(text_content)
+                if isinstance(suggestions, list) and all(isinstance(s, str) for s in suggestions) and len(suggestions) > 0:
+                    return InsightsResponse(
+                        suggestions=suggestions,
+                        source="gemini",
+                    )
+                else:
+                    # Model output can contain personalized financial details.
+                    logger.warning("Gemini returned a malformed insight payload")
+                    last_error = "Malformed Gemini response"
+                    # Don't retry malformed responses — they will fail again identically
+                    return InsightsResponse(
+                        suggestions=generate_rule_based_suggestions(req),
+                        source="rules_fallback",
+                        error=last_error,
+                    )
+
+        except urllib.error.HTTPError as exc:
+            # Never log exception text: provider errors can include request URLs
+            # (and the API key) or portions of the submitted financial payload.
+            logger.warning("Gemini API HTTP failure %d (attempt %d/%d)", exc.code, attempt, MAX_GEMINI_RETRIES)
+            last_error = f"Gemini API HTTP {exc.code}"
+            if exc.code == 429:
+                last_error = "Gemini API rate limit exceeded"
+            elif exc.code in (400, 403):
+                last_error = "Invalid Gemini API key or access denied"
+                # Don't retry auth/config errors — they will fail again identically
                 return InsightsResponse(
                     suggestions=generate_rule_based_suggestions(req),
                     source="rules_fallback",
-                    error=f"Gemini API returned status {resp.status}",
+                    error=last_error,
                 )
-
-            body = resp.read().decode("utf-8")
-            data = json.loads(body)
-
-            # Parse response text
-            candidates = data.get("candidates", [])
-            if not candidates:
-                logger.warning("Gemini API returned no candidates")
+            # Retryable HTTP errors (429, 5xx) — fall through to retry logic below
+            if exc.code not in GEMINI_RETRYABLE_STATUS_CODES or attempt == MAX_GEMINI_RETRIES:
                 return InsightsResponse(
                     suggestions=generate_rule_based_suggestions(req),
                     source="rules_fallback",
-                    error="No candidates in Gemini response",
+                    error=last_error,
                 )
-
-            text_content = candidates[0].get("content", {}).get("parts", [{}])[0].get("text", "").strip()
-
-            # Clean potential markdown wrapping (e.g. ```json ... ```)
-            if text_content.startswith("```"):
-                lines = text_content.splitlines()
-                if lines[0].startswith("```"):
-                    lines = lines[1:]
-                if lines and lines[-1].startswith("```"):
-                    lines = lines[:-1]
-                text_content = "\n".join(lines).strip()
-
-            suggestions = json.loads(text_content)
-            if isinstance(suggestions, list) and all(isinstance(s, str) for s in suggestions) and len(suggestions) > 0:
+        except urllib.error.URLError as exc:
+            logger.warning("Gemini API URL failure (attempt %d/%d)", attempt, MAX_GEMINI_RETRIES)
+            last_error = "Gemini API request timed out or network error"
+            if attempt == MAX_GEMINI_RETRIES:
                 return InsightsResponse(
-                    suggestions=suggestions,
-                    source="gemini",
+                    suggestions=generate_rule_based_suggestions(req),
+                    source="rules_fallback",
+                    error=last_error,
                 )
-            else:
-                logger.warning("Parsed Gemini response is not a valid list of strings: %s", text_content)
+        except (json.JSONDecodeError, KeyError) as exc:
+            logger.warning("Failed to parse Gemini API response (attempt %d/%d)", attempt, MAX_GEMINI_RETRIES)
+            last_error = "Malformed Gemini response"
+            # Don't retry parse errors — they will fail again identically
+            return InsightsResponse(
+                suggestions=generate_rule_based_suggestions(req),
+                source="rules_fallback",
+                error=last_error,
+            )
+        except Exception as exc:
+            logger.warning("Unexpected Gemini API error (attempt %d/%d)", attempt, MAX_GEMINI_RETRIES)
+            last_error = "Unexpected Gemini API error"
+            if attempt == MAX_GEMINI_RETRIES:
+                return InsightsResponse(
+                    suggestions=generate_rule_based_suggestions(req),
+                    source="rules_fallback",
+                    error=last_error,
+                )
 
-    except urllib.error.HTTPError as exc:
-        logger.warning("Gemini API HTTP error %s: %s", exc.code, exc.reason)
-        error_msg = f"Gemini API HTTP {exc.code}"
-        if exc.code == 429:
-            error_msg = "Gemini API rate limit exceeded"
-        elif exc.code in (400, 403):
-            error_msg = "Invalid Gemini API key or access denied"
-
-        return InsightsResponse(
-            suggestions=generate_rule_based_suggestions(req),
-            source="rules_fallback",
-            error=error_msg,
-        )
-    except urllib.error.URLError as exc:
-        logger.warning("Gemini API URL error / timeout: %s", exc)
-        return InsightsResponse(
-            suggestions=generate_rule_based_suggestions(req),
-            source="rules_fallback",
-            error="Gemini API request timed out or network error",
-        )
-    except (json.JSONDecodeError, KeyError, Exception) as exc:
-        logger.warning("Failed to parse Gemini API response: %s", exc)
-        return InsightsResponse(
-            suggestions=generate_rule_based_suggestions(req),
-            source="rules_fallback",
-            error="Malformed Gemini response",
-        )
+        # Delay before retrying
+        if attempt < MAX_GEMINI_RETRIES:
+            time.sleep(GEMINI_RETRY_DELAY_SECONDS)
 
     return InsightsResponse(
         suggestions=generate_rule_based_suggestions(req),
         source="rules_fallback",
-        error="Unknown failure parsing Gemini response",
+        error=last_error or "Unknown failure contacting Gemini API",
     )

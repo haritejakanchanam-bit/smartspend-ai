@@ -61,6 +61,26 @@ def verify_password(password: str, hashed_password: str) -> bool:
     return pwd_context.verify(password, hashed_password)
 
 
+def get_stored_password_hash(db: Session, user_id: int, fallback: str = "") -> str:
+    """Return the stored password hash for re-verification flows.
+
+    On PostgreSQL, get_current_user() returns a transient User whose
+    password_hash is deliberately empty (auth_find_user_by_id does not
+    expose hashes). Operations that re-verify the current password
+    (MFA disable, account erasure, email change) must fetch the hash
+    for the authenticated user's own row instead of trusting the
+    possibly-empty attribute. Fails closed (empty string) on error.
+    """
+    if fallback:
+        return fallback
+    try:
+        row = db.query(User).filter(User.id == user_id).first()
+        return row.password_hash if row is not None and row.password_hash else ""
+    except Exception:
+        db.rollback()
+        return ""
+
+
 # ============================================================
 # JWT
 # ============================================================
@@ -78,6 +98,9 @@ PREAUTH_COOKIE_NAME = "__Host-smartspend_preauth" if COOKIE_SECURE else "smartsp
 CSRF_HEADER_NAME = "X-CSRF-Token"
 CSRF_TOKEN_TTL_SECONDS = 15 * 60
 PREAUTH_COOKIE_TTL_SECONDS = 60 * 60
+# Legacy bearer auth: disabled by default in staging/production, enabled by default otherwise.
+# Browser clients should always use cookie-based auth (ALLOW_LEGACY_BEARER_AUTH=false).
+# Non-browser clients can explicitly opt in via the env var.
 legacy_bearer_default = "false" if COOKIE_SECURE else "true"
 legacy_bearer_raw = os.getenv("ALLOW_LEGACY_BEARER_AUTH", legacy_bearer_default).strip().lower()
 if legacy_bearer_raw not in {"true", "false"}:
@@ -337,6 +360,9 @@ def register(
         else:
             raw_token = None
 
+    # Commit the user creation before email verification
+    db.commit()
+
     if raw_token:
         # Queue email with the raw token
         base = os.getenv("FRONTEND_PUBLIC_URL", "").strip().rstrip("/")
@@ -412,9 +438,17 @@ def login(
         if response is not None:
             set_session_cookie(response, token)
             response.delete_cookie(PREAUTH_COOKIE_NAME, path="/", secure=COOKIE_SECURE, httponly=True, samesite=COOKIE_SAMESITE)
-        return {
-            "access_token": token,
-            "token_type": "bearer",
+
+        # Browser clients (with credentials + Origin) receive JWT only in HttpOnly cookie.
+        # Legacy non-browser clients (ALLOW_LEGACY_BEARER_AUTH) still receive access_token in JSON.
+        from .main import ALLOWED_ORIGINS
+
+        is_browser_client = (
+            request is not None
+            and request.headers.get("Origin") in ALLOWED_ORIGINS
+        )
+
+        response_body = {
             "user": {
                 "id": user.id,
                 "name": user.name,
@@ -424,6 +458,13 @@ def login(
                 "mfa_enabled": bool(user.mfa_enabled),
             },
         }
+
+        # Only include access_token for legacy bearer clients (not browser sessions)
+        if not is_browser_client or ALLOW_LEGACY_BEARER_AUTH:
+            response_body["access_token"] = token
+            response_body["token_type"] = "bearer"
+
+        return response_body
 
     if not user_data:
         log_security_event("auth.login.failed", outcome="failure", ip_address=ip_addr)
@@ -455,7 +496,13 @@ def login(
         email_verified=user_data["email_verified"],
         is_privacy_admin=user_data["is_privacy_admin"],
         monthly_income=user_data["monthly_income"],
-        mfa_secret_encrypted=user_data.get("mfa_secret_encrypted"),
+        mfa_secret_encrypted=(
+            db.execute(
+                text("SELECT auth_get_mfa_secret_for_login(:uid)"),
+                {"uid": user_data["id"]},
+            ).scalar_one_or_none()
+            if user_data["mfa_enabled"] else None
+        ),
     )
 
     if user.mfa_enabled:
@@ -477,9 +524,17 @@ def login(
     if response is not None:
         set_session_cookie(response, token)
         response.delete_cookie(PREAUTH_COOKIE_NAME, path="/", secure=COOKIE_SECURE, httponly=True, samesite=COOKIE_SAMESITE)
-    return {
-        "access_token": token,
-        "token_type": "bearer",
+
+    # Browser clients (with credentials + Origin) receive JWT only in HttpOnly cookie.
+    # Legacy non-browser clients (ALLOW_LEGACY_BEARER_AUTH) still receive access_token in JSON.
+    from .main import ALLOWED_ORIGINS
+
+    is_browser_client = (
+        request is not None
+        and request.headers.get("Origin") in ALLOWED_ORIGINS
+    )
+
+    response_body = {
         "user": {
             "id": user.id,
             "name": user.name,
@@ -489,6 +544,13 @@ def login(
             "mfa_enabled": bool(user.mfa_enabled),
         },
     }
+
+    # Only include access_token for legacy bearer clients (not browser sessions)
+    if not is_browser_client or ALLOW_LEGACY_BEARER_AUTH:
+        response_body["access_token"] = token
+        response_body["token_type"] = "bearer"
+
+    return response_body
 
 
 # ============================================================
@@ -552,6 +614,15 @@ def get_current_user(
         if db.bind and db.bind.dialect.name == "postgresql":
             db.execute(text("SELECT set_config('app.current_user_id', :uid, true)"), {"uid": str(user_id)})
 
+        # auth_find_user_by_id intentionally omits MFA material. Once the
+        # verified identity is bound to transaction-local RLS context, read
+        # only this user's encrypted enrollment secret through the ordinary
+        # row policy so confirmation and disable flows can operate correctly.
+        mfa_secret = db.execute(
+            text("SELECT mfa_secret_encrypted FROM users WHERE id=:uid"),
+            {"uid": user_id},
+        ).scalar_one_or_none()
+
         # Return a User object with minimal data from the SECURITY DEFINER function
         return User(
             id=user_data["id"],
@@ -563,7 +634,7 @@ def get_current_user(
             email_verified=user_data["email_verified"],
             is_privacy_admin=user_data["is_privacy_admin"],
             monthly_income=user_data["monthly_income"],
-            mfa_secret_encrypted=user_data.get("mfa_secret_encrypted"),
+            mfa_secret_encrypted=mfa_secret,
         )
     else:
         # Fallback for SQLite tests - return the session-tracked object

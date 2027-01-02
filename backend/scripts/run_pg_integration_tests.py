@@ -1,22 +1,17 @@
 #!/usr/bin/env python3
-"""Run PostgreSQL integration tests against local Docker PostgreSQL 14.
+"""Run PostgreSQL integration tests with explicit opt-in and a dedicated database.
 
-This script sets up the environment and runs the PostgreSQL-specific tests
-that are skipped in the normal CI environment (which uses SQLite).
+No default database URL is ever supplied.  Two authorized modes:
 
-Usage:
-    python scripts/run_pg_integration_tests.py
+  * GitHub Actions ephemeral PostgreSQL service: GITHUB_ACTIONS=true,
+    SMARTSPEND_PG_INTEGRATION=1, ADMIN_DATABASE_URL and RLS_TEST_DATABASE_URL.
+  * Local dedicated isolated instance: SMARTSPEND_PG_INTEGRATION=1,
+    SMARTSPEND_PG_INTEGRATION_DATABASE_URL and
+    SMARTSPEND_PG_INTEGRATION_RLS_DATABASE_URL pointing to a non-default port
+    and a smartspend_pg_it_* / smartspend_isolated_* database.
 
-Prerequisites:
-- Docker running with postgres-smartspend container on localhost:5432
-- Database: smartspend_test
-- User: smartspend_test
-- Password: temporary_test_password
-
-The script will:
-1. Verify PostgreSQL connection
-2. Run migrations against the test database
-3. Execute the PostgreSQL-specific monitoring tests
+Refuses shared local container ports, shared application database names, and
+any production or staging target outside the ephemeral CI service.
 """
 
 from __future__ import annotations
@@ -24,86 +19,59 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import time
+from pathlib import Path
+
+from sqlalchemy import create_engine, text
+
+try:
+    from scripts.db_safety import DatabaseSafetyError, get_validated_integration_urls
+except ModuleNotFoundError:  # python scripts/run_pg_integration_tests.py
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from db_safety import DatabaseSafetyError, get_validated_integration_urls
 
 
 def main() -> int:
-    # Local PostgreSQL 14 connection details (from Docker container)
-    pg_host = os.getenv("PG_HOST", "127.0.0.1")
-    pg_port = os.getenv("PG_PORT", "5432")
-    pg_db = os.getenv("PG_DATABASE", "smartspend_test")
-    pg_user = os.getenv("PG_USER", "smartspend_test")
-    pg_password = os.getenv("PG_PASSWORD", "temporary_test_password")
-
-    # Local PostgreSQL doesn't support SSL; disable it for CI localhost connections
-    database_url = f"postgresql+psycopg2://{pg_user}:{pg_password}@{pg_host}:{pg_port}/{pg_db}?sslmode=disable"
-
-    print(f"Connecting to PostgreSQL at {pg_host}:{pg_port}/{pg_db}")
-    print(f"Database URL: postgresql+psycopg2://{pg_user}:***@{pg_host}:{pg_port}/{pg_db}")
-
-    # Step 1: Verify PostgreSQL connection
-    print("\n=== Step 1: Verifying PostgreSQL connection ===")
     try:
-        import psycopg2
-        conn = psycopg2.connect(
-            host=pg_host,
-            port=int(pg_port),
-            user=pg_user,
-            password=pg_password,
-            dbname=pg_db,
-            connect_timeout=10,
-            sslmode="disable",
-        )
-        with conn.cursor() as cur:
-            cur.execute("SELECT version();")
-            version = cur.fetchone()[0]
-            print(f"[OK] Connected to: {version}")
-        conn.close()
-    except Exception as e:
-        print(f"[FAIL] Failed to connect to PostgreSQL: {e}")
-        print("Make sure the Docker container 'postgres-smartspend' is running on port 5432")
+        admin_url, rls_url = get_validated_integration_urls(require_rls_role=True)
+    except DatabaseSafetyError as exc:
+        print(f"[FAIL] Database safety guard: {exc}", file=sys.stderr)
+        return 2
+    assert rls_url is not None
+
+    print("=== Step 1: Verifying PostgreSQL connection (credentials withheld) ===")
+    try:
+        engine = create_engine(admin_url, pool_pre_ping=True, connect_args={"connect_timeout": 10})
+        with engine.connect() as conn:
+            version = conn.execute(text("SELECT version()")).scalar()
+            db_name = conn.execute(text("SELECT current_database()")).scalar()
+            print(f"[OK] Connected to PostgreSQL database '{db_name}': {version}")
+        engine.dispose()
+    except Exception as exc:
+        print(f"[FAIL] Failed to connect to the validated PostgreSQL instance: {exc}", file=sys.stderr)
         return 1
 
-    # Step 2: Run PostgreSQL-specific tests
-    print("\n=== Step 2: Running PostgreSQL monitoring tests ===")
+    print("\n=== Step 2: Running PostgreSQL integration tests ===")
     env = os.environ.copy()
     env.update({
-        "DATABASE_URL": database_url,
-        "APP_ENV": "test",
-        "JWT_SECRET_KEY": "test-jwt-secret-key-at-least-32-characters-long",
-        "OUTBOX_ENCRYPTION_KEY": "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=",
-        "MFA_ENCRYPTION_KEY": "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=",
-        "FRONTEND_PUBLIC_URL": "https://app-staging.smartspend.ai",
-        "BACKUP_ENCRYPTION_KEY": "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=",
-        "ALERT_EMAIL": "alerts@test.example.com",
-        "PRIVACY_CONTACT_EMAIL": "privacy@test.example.com",
-        "EMAIL_PROVIDER": "smtp",
-        "EMAIL_API_KEY": "test-key",
-        "EMAIL_SENDER": "test@example.com",
-        "REDIS_URL": "",  # Empty = not configured, will test in-memory fallback
+        "ADMIN_DATABASE_URL": admin_url,
+        "RLS_TEST_DATABASE_URL": rls_url,
+        "SMARTSPEND_PG_INTEGRATION": "1",
     })
 
     test_classes = [
-        "tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres",
-        "tests/test_monitoring.py::MonitoringTests::test_recovery_notification_dispatch_postgres",
-        "tests/test_monitoring.py::MonitoringTests::test_redis_unavailable_fallback_to_postgres",
-        "tests/test_monitoring.py::MonitoringTests::test_postgres_unavailable_fallback_to_inmemory",
+        "tests/test_postgresql_migrations.py",
+        "tests/test_rls_integration.py",
     ]
 
-    cmd = [
-        sys.executable, "-m", "pytest",
-        *test_classes,
-        "-v", "--tb=short"
-    ]
-
+    cmd = [sys.executable, "-m", "pytest", *test_classes, "-v", "--tb=short"]
     try:
-        result = subprocess.run(cmd, env=env, timeout=120, cwd=".")
+        result = subprocess.run(cmd, env=env, timeout=300, cwd=".")
         return result.returncode
     except subprocess.TimeoutExpired:
-        print("[FAIL] Tests timed out")
+        print("[FAIL] Tests timed out", file=sys.stderr)
         return 1
-    except Exception as e:
-        print(f"[FAIL] Test execution failed: {e}")
+    except Exception as exc:
+        print(f"[FAIL] Test execution failed: {exc}", file=sys.stderr)
         return 1
 
 

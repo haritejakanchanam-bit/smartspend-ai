@@ -1,12 +1,7 @@
 import React, { useMemo } from "react";
 import { LineChart, Sparkles } from "lucide-react";
-import { CATEGORIES, CATEGORY_ICONS, formatMoney, getMonthKey } from "../App.jsx";
-
-// Module-level snapshot initialized once at load time
-const _baseTimeSnapshot = (() => {
-  const now = new Date();
-  return { baseMonth: now.getMonth(), baseYear: now.getFullYear() };
-})();
+import { CATEGORIES, CATEGORY_ICONS, getMonthKey, _baseTimeSnapshot } from "../utils/constants.js";
+import { formatMoney } from "../utils/formatters.js";
 
 function AnalyticsPage({ expenses }) {
   const { baseMonth, baseYear } = _baseTimeSnapshot;
@@ -100,7 +95,7 @@ function AnalyticsPage({ expenses }) {
 
         <div className="analytics-period">
           <span>Months Shown</span>
-          <strong>{months[0].fullLabel} – {months[months.length - 1].fullLabel}</strong>
+          <strong>{months[0].fullLabel} \u2013 {months[months.length - 1].fullLabel}</strong>
         </div>
       </section>
 
@@ -109,7 +104,7 @@ function AnalyticsPage({ expenses }) {
         <div className="analytics-summary-card">
           <span>Money Spent</span>
           <strong>{formatMoney(totalSpending)}</strong>
-          <small>{months[0].fullLabel} – {months[months.length - 1].fullLabel}</small>
+          <small>{months[0].fullLabel} \u2013 {months[months.length - 1].fullLabel}</small>
         </div>
 
         <div className="analytics-summary-card">
@@ -123,7 +118,7 @@ function AnalyticsPage({ expenses }) {
         <div className="analytics-summary-card">
           <span>Times You Spent</span>
           <strong>{transactionCount}</strong>
-            <small>{months[0].fullLabel} – {months[months.length - 1].fullLabel}</small>
+            <small>{months[0].fullLabel} \u2013 {months[months.length - 1].fullLabel}</small>
         </div>
       </section>
 
@@ -154,7 +149,7 @@ function AnalyticsPage({ expenses }) {
             <span>{formatMoney(maxMonthlySpending * 0.75)}</span>
             <span>{formatMoney(maxMonthlySpending * 0.5)}</span>
             <span>{formatMoney(maxMonthlySpending * 0.25)}</span>
-            <span>₹0</span>
+            <span>\u20b90</span>
           </div>
 
           <div className="chart-area">
@@ -274,7 +269,7 @@ function AnalyticsPage({ expenses }) {
           </div>
         </div>
 
-        <div className="analytics-table-wrapper">
+        <div className="analytics-table-wrap">
           <table className="analytics-table">
             <thead>
               <tr>
@@ -334,7 +329,7 @@ function AnalyticsPage({ expenses }) {
         <div>
           <strong>You spent the most on:</strong>{" "}
           {categoryTotals[topCategory] > 0
-            ? `${topCategory} — ${formatMoney(categoryTotals[topCategory])}`
+            ? `${topCategory} \u2014 ${formatMoney(categoryTotals[topCategory])}`
             : "Nothing added yet"}
         </div>
       </div>

@@ -96,8 +96,18 @@ class RateLimiter:
 
     def verify_available(self):
         ping = getattr(self.store, "ping", None)
-        if ping and not ping():
-            raise RuntimeError("Shared rate-limit service did not respond to its health check")
+        if ping is None:
+            return
+        try:
+            if not ping():
+                raise RuntimeError("Shared rate-limit service did not respond to its health check")
+        except Exception as exc:
+            # RedisConnectionError and other transport failures mean the shared
+            # store is unreachable — fail closed rather than crashing with a
+            # raw transport exception.
+            raise RuntimeError(
+                "Shared rate-limit service health check failed: {exc}".format(exc=exc)
+            ) from exc
 
 
 def build_rate_limiter():
@@ -106,6 +116,12 @@ def build_rate_limiter():
     if app_env in {"staging", "production"}:
         if not redis_url:
             raise RuntimeError("REDIS_URL is required in staging/production; in-memory rate limiting is not permitted")
+        # NOTE: do not ping Redis at import time. redis-py connects lazily;
+        # availability is enforced fail-closed at request time by enforce()
+        # (HTTP 503) and at real startup by the app lifespan's
+        # verify_available() check. Pinging at import makes the whole app
+        # unimportable whenever Redis is briefly unreachable and breaks
+        # OpenAPI/test imports that never serve traffic.
         return RateLimiter(RedisCounterStore(redis_url))
     if redis_url:
         return RateLimiter(RedisCounterStore(redis_url))

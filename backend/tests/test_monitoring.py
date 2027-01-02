@@ -15,10 +15,15 @@ User instruction: Phase 4 Stage H - implement monitoring tests (H6)
 
 from __future__ import annotations
 
+from __future__ import annotations
+
 import json
 import os
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
 from unittest.mock import MagicMock, patch
 
 from sqlalchemy import create_engine
@@ -52,8 +57,9 @@ else:
     os.environ["REDIS_URL"] = ""
 
 os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-chars-long"
+# Use DIFFERENT keys for MFA and Outbox encryption - security requirement
 os.environ["OUTBOX_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
-os.environ["MFA_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+os.environ["MFA_ENCRYPTION_KEY"] = "woFBi7TSNTxkUKu9e4jV6QPOzrugxBYzUov8QCcfKJc="
 os.environ["FRONTEND_PUBLIC_URL"] = "https://app-staging.smartspend.ai"
 os.environ["BACKUP_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
 
@@ -64,6 +70,7 @@ from app.monitoring import (
     Alert,
     AlertSeverity,
     check_database_health,
+    check_mfa_encryption_health,
     check_outbox_encryption_health,
     check_rate_limiter_health,
     check_redis_health,
@@ -98,11 +105,12 @@ class MonitoringTests(unittest.TestCase):
 
         # Explicitly set required environment variables for tests
         # (not setdefault - must ensure they're set even if previously cleared by another test's tearDown)
+        # Note: Keys must be DIFFERENT - using module-level values set before app imports
         os.environ["APP_ENV"] = "test"
         os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-chars-long"
         os.environ["REDIS_URL"] = ""
-        os.environ["OUTBOX_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
-        os.environ["MFA_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+        # OUTBOX_ENCRYPTION_KEY and MFA_ENCRYPTION_KEY are already set at module level with DIFFERENT keys
+        # Do NOT overwrite them here with identical keys - that would violate security requirements
         os.environ["FRONTEND_PUBLIC_URL"] = "https://app-staging.smartspend.ai"
         os.environ["BACKUP_ENCRYPTION_KEY"] = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
 
@@ -211,6 +219,10 @@ class MonitoringTests(unittest.TestCase):
         result = check_outbox_encryption_health()
         self.assertEqual(result["status"], "configured")
 
+    def test_check_mfa_encryption_health_returns_configured(self):
+        result = check_mfa_encryption_health()
+        self.assertEqual(result["status"], "configured")
+
     def test_check_redis_health_not_configured_when_no_url(self):
         result = check_redis_health()
         self.assertEqual(result["status"], "not_configured")
@@ -226,6 +238,7 @@ class MonitoringTests(unittest.TestCase):
         self.assertIn("redis", health["checks"])
         self.assertIn("rate_limiter", health["checks"])
         self.assertIn("outbox_encryption", health["checks"])
+        self.assertIn("mfa_encryption", health["checks"])
 
     # ============================================================
     # Outbox Metrics Tests
@@ -865,9 +878,9 @@ class MonitoringTests(unittest.TestCase):
                     result = dispatch_alert(alert)
                     self.assertFalse(result)  # Failed delivery returns False
 
-                # Cooldown should still be set so retry doesn't spam
-                result2 = dispatch_alert(alert)
-                self.assertFalse(result2)  # Suppressed by cooldown
+                    # Cooldown should still be set so retry doesn't spam
+                    result2 = dispatch_alert(alert)
+                    self.assertFalse(result2)  # Suppressed by cooldown
 
     def test_check_and_dispatch_recoveries_healthy_check(self):
         """Test that recovery check dispatches when health check becomes healthy."""

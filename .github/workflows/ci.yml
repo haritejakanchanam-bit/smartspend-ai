@@ -106,10 +106,19 @@ jobs:
         run: pytest -v --tb=short
         env:
           PYTHONPATH: .
+          # Explicit opt-in for the ephemeral GitHub Actions PostgreSQL service ONLY.
+          SMARTSPEND_CI_PG_TESTS: "1"
+          SMARTSPEND_PG_INTEGRATION: "1"
+          ADMIN_DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          RLS_TEST_DATABASE_URL: postgresql://smartspend_rls_test:temporary_test_password@localhost:5432/smartspend_test
 
-      - name: Run PostgreSQL integration tests
+      - name: Run PostgreSQL integration tests (ephemeral CI service)
         working-directory: backend
         run: python -m scripts.run_pg_integration_tests
+        env:
+          SMARTSPEND_PG_INTEGRATION: "1"
+          ADMIN_DATABASE_URL: postgresql+psycopg2://smartspend_test:temporary_test_password@localhost:5432/smartspend_test
+          RLS_TEST_DATABASE_URL: postgresql://smartspend_rls_test:temporary_test_password@localhost:5432/smartspend_test
 
       - name: pip-audit (dependencies)
         working-directory: backend
@@ -144,6 +153,10 @@ jobs:
       - name: Run Vitest unit tests
         working-directory: frontend
         run: npm run test -- --run
+        env:
+          # api.js fails closed without an explicit API base URL; fetch is
+          # mocked in unit tests, so any configured test origin works.
+          VITE_API_BASE_URL: http://127.0.0.1:8011
 
       - name: Run frontend lint
         working-directory: frontend
@@ -152,6 +165,10 @@ jobs:
       - name: Build production bundle
         working-directory: frontend
         run: npm run build
+        env:
+          # vite.config.js fails the build closed when this is unset;
+          # CI only verifies the bundle compiles, it does not deploy it.
+          VITE_API_BASE_URL: https://api.smartspend.ai
 
   playwright-tests:
     name: Playwright E2E Tests
@@ -273,14 +290,18 @@ jobs:
 
       - name: Configure Playwright environment
         run: |
-          echo "PLAYWRIGHT_BASE_URL=http://localhost:5173" >> "$GITHUB_ENV"
-          echo "VITE_API_BASE_URL=http://localhost:8000" >> "$GITHUB_ENV"
+          {
+            echo "PLAYWRIGHT_BASE_URL=http://localhost:5173"
+            echo "E2E_BASE_URL=http://localhost:5173"
+            echo "VITE_API_BASE_URL=http://localhost:8000"
+          } >> "$GITHUB_ENV"
 
       - name: Run Playwright E2E tests
         working-directory: frontend
         run: npm run test:e2e
         env:
           PLAYWRIGHT_BASE_URL: http://localhost:5173
+          E2E_BASE_URL: http://localhost:5173
           VITE_API_BASE_URL: http://localhost:8000
 
       - name: Upload Playwright artifacts
@@ -391,6 +412,7 @@ jobs:
           echo "Container logs:" >&2
           docker logs smoke-test >&2 2>&1 || true
           exit 1
+
   migration-validation:
     name: Migration Validation
     runs-on: ubuntu-latest
@@ -448,12 +470,25 @@ jobs:
       - name: Validate migration ordering and checksums
         working-directory: backend
         run: |
-          python -m scripts.migrate --target staging
+          python -m scripts.migrate --validate
+
+      - name: Run migration dry-run
+        working-directory: backend
+        run: |
+          python -m scripts.migrate --dry-run
 
       - name: Test bootstrap safety
         working-directory: backend
         run: |
+          # Drop and recreate the database to test bootstrap on a genuinely empty database
+          psql -h localhost -p 5432 -U smartspend_test -d postgres -c "DROP DATABASE IF EXISTS smartspend_test;"
+          psql -h localhost -p 5432 -U smartspend_test -d postgres -c "CREATE DATABASE smartspend_test;"
+          # Test that ci_init_database works on a genuinely empty database
+          python -m scripts.ci_init_database
+          # Run the bootstrap safety unit tests
           python -m pytest tests/test_empty_database_bootstrap.py -v
+        env:
+          PGPASSWORD: temporary_test_password
 
   summary:
     name: CI Summary

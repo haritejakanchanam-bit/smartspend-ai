@@ -5,7 +5,11 @@
 
 [build.environment]
   NODE_VERSION = "22"
+  # VITE_API_BASE_URL must be set at build time via Netlify environment variables:
+  # - Production: https://api.smartspend.ai
+  # - Staging: https://smartspend-api-staging.onrender.com
 
+# Security headers applied to all responses
 [[headers]]
   for = "/*"
   [headers.values]
@@ -14,4 +18,11 @@
     Referrer-Policy = "strict-origin-when-cross-origin"
     Permissions-Policy = "camera=(), microphone=(), geolocation=()"
     Strict-Transport-Security = "max-age=31536000; includeSubDomains"
-    Content-Security-Policy = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://smartspend-api-mr2t.onrender.com https://smartspend-api-staging.onrender.com https://api.smartspend.ai https://api-staging.smartspend.ai; upgrade-insecure-requests"
+    Content-Security-Policy = "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' https://api.smartspend.ai https://smartspend-api-staging.onrender.com https://smartspend-api-mr2t.onrender.com https://api-staging.smartspend.ai; upgrade-insecure-requests"
+
+# SPA routing - redirect all non-file requests to index.html
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+  force = true

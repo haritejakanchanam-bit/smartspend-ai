@@ -1,12 +1,41 @@
+/**
+ * Resolve the API base URL from the environment.
+ *
+ * VITE_API_BASE_URL must be explicitly configured for every environment:
+ *   - development: http://127.0.0.1:8011  (frontend/.env.development.local)
+ *   - staging:     https://smartspend-api-staging.onrender.com  (Netlify env var)
+ *   - production:  https://api.smartspend.ai                        (Netlify env var)
+ *
+ * The function never falls back to localhost or staging: when
+ * VITE_API_BASE_URL is unset it returns an empty string, and
+ * apiRequest/getCsrfToken then fail fast with a clear error instead of
+ * silently connecting to the wrong origin.
+ */
+export function getApiBaseUrl(env) {
+  const raw = env.VITE_API_BASE_URL?.trim();
+  return raw ? raw.replace(/\/+$/, '') : '';
+}
 
-const configuredApiRoot = import.meta.env.VITE_API_BASE_URL?.trim();
-const API_ROOT = (
-  configuredApiRoot ||
-  (import.meta.env.DEV ? "http://127.0.0.1:18006" : "")
-).replace(/\/+$/, "");
+export const API_ROOT = getApiBaseUrl(import.meta.env);
 
 export function clearCsrfToken() {
   // CSRF tokens are fetched fresh for each unsafe request.
+}
+
+// fetch() rejects with an opaque "Failed to fetch" TypeError when the network
+// is unreachable. Surface a message the user can act on instead.
+const NETWORK_ERROR_MESSAGE =
+  "SmartSpend could not reach the server. Please check your connection and try again.";
+
+async function fetchOrNetworkError(url, options) {
+  try {
+    return await fetch(url, options);
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error(NETWORK_ERROR_MESSAGE);
+    }
+    throw error;
+  }
 }
 
 async function getCsrfToken() {
@@ -14,7 +43,7 @@ async function getCsrfToken() {
     throw new Error("SmartSpend API is not configured.");
   }
 
-  const response = await fetch(`${API_ROOT}/auth/csrf`, {
+  const response = await fetchOrNetworkError(`${API_ROOT}/auth/csrf`, {
     method: "GET",
     credentials: "include",
     cache: "no-store",
@@ -59,7 +88,7 @@ export async function apiRequest(path, options = {}) {
   };
 
   const send = () =>
-    fetch(`${API_ROOT}${path}`, {
+    fetchOrNetworkError(`${API_ROOT}${path}`, {
       ...options,
       method,
       credentials: "include",
@@ -109,7 +138,7 @@ export async function apiRequest(path, options = {}) {
   return payload;
 }
 
-export function login(email, password) {
+export function login(email, password, mfaCode) {
   const body = new URLSearchParams({
     username: email,
     password,
@@ -120,6 +149,8 @@ export function login(email, password) {
     body,
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
+      // Backend requires this header when MFA is enabled (403 otherwise).
+      ...(mfaCode ? { "X-MFA-Code": String(mfaCode).trim() } : {}),
     },
   });
 }
@@ -146,7 +177,7 @@ export async function downloadDataExport(format = "json") {
     throw new Error("SmartSpend is not connected to its API.");
   }
 
-  const response = await fetch(
+  const response = await fetchOrNetworkError(
     `${API_ROOT}/privacy/export?format=${encodeURIComponent(format)}`,
     {
       credentials: "include",

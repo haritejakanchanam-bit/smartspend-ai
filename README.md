@@ -1,65 +1,148 @@
-# SmartSpend AI
+actionlint
+==========
+[![CI Status][ci-badge]][ci]
+[![API Document][apidoc-badge]][apidoc]
 
-SmartSpend AI is a React/Vite finance app backed by a FastAPI API and PostgreSQL.
-The existing navy-and-white interface is retained. Transactions, categories,
-tax records, budgets, and the savings goal are saved against the signed-in account.
+[actionlint][repo] is a static checker for GitHub Actions workflow files. [Try it online!][playground]
 
-## Run locally on Windows
+Features:
 
-1. Start PostgreSQL and create the `smartspend` database.
-2. Copy `backend/.env.example` to the repository root as `.env`. Set a real
-   `DATABASE_URL` and a random `JWT_SECRET_KEY` of at least 32 characters.
-3. Apply the existing database migrations only after confirming which numbered
-   migrations have already run and backing up the database. See
-   `backend/migrations/README.md`.
-4. In one PowerShell terminal, install the backend requirements and run the API:
+- **Syntax check for workflow files** to check unexpected or missing keys following [workflow syntax][syntax-doc]
+- **Strong type check for `${{ }}` expressions** to catch several semantic errors like access to not existing property,
+  type mismatches, ...
+- **Actions usage check** to check that inputs at `with:` and outputs in `steps.{id}.outputs` are correct
+- **Reusable workflow check** to check inputs/outputs/secrets of reusable workflows and workflow calls
+- **[shellcheck][] and [pyflakes][] integrations** for scripts at `run:`
+- **Security checks**; [script injection][script-injection-doc] by untrusted inputs, hard-coded credentials
+- **Other several useful checks**; [glob syntax][filter-pattern-doc] validation, dependencies check for `needs:`,
+  runner label validation, cron syntax validation, ...
 
-   ```powershell
-   .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
-   npm run dev:backend
-   ```
+See the [full list][checks] of checks done by actionlint.
 
-5. In a second terminal, install and run the frontend:
+<img src="https://github.com/rhysd/ss/blob/master/actionlint/main.gif?raw=true" alt="actionlint reports 7 errors" width="806" height="492"/>
 
-   ```powershell
-   npm install --prefix frontend
-   npm run dev
-   ```
+**Example of broken workflow:**
 
-The frontend runs at `http://localhost:5173`; the API runs at
-`http://127.0.0.1:18000`. Its `/health` response checks the real database
-connection. A running `/` response alone does not prove that PostgreSQL is ready.
+```yaml
+on:
+  push:
+    branch: main
+    tags:
+      - 'v\d+'
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [macos-latest, linux-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: echo "Checking commit '${{ github.event.head_commit.message }}'"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node_version: 18.x
+      - uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ matrix.platform }}-node-${{ hashFiles('**/package-lock.json') }}
+        if: ${{ github.repository.permissions.admin == true }}
+      - run: npm install && npm test
+```
 
-## Netlify frontend
+**actionlint reports 7 errors:**
 
-`netlify.toml` configures the repository's `frontend` folder, `npm run build`,
-and the `dist` publish folder. In Netlify, set the non-secret environment
-variable `VITE_API_BASE_URL` to the deployed API's HTTPS URL. Never place
-`DATABASE_URL` or `JWT_SECRET_KEY` in a `VITE_*` variable.
+```
+test.yaml:3:5: unexpected key "branch" for "push" section. expected one of "branches", "branches-ignore", "paths", "paths-ignore", "tags", "tags-ignore", "types", "workflows" [syntax-check]
+  |
+3 |     branch: main
+  |     ^~~~~~~
+test.yaml:5:11: character '\' is invalid for branch and tag names. only special characters [, ?, +, *, \, ! can be escaped with \. see `man git-check-ref-format` for more details. note that regular expression is unavailable. note: filter pattern syntax is explained at https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#filter-pattern-cheat-sheet [glob]
+  |
+5 |       - 'v\d+'
+  |           ^~~~
+test.yaml:10:28: label "linux-latest" is unknown. available labels are "windows-latest", "windows-latest-8-cores", "windows-2025", "windows-2022", "windows-2019", "ubuntu-latest", "ubuntu-latest-4-cores", "ubuntu-latest-8-cores", "ubuntu-latest-16-cores", "ubuntu-24.04", "ubuntu-22.04", "ubuntu-20.04", "macos-latest", "macos-latest-xl", "macos-latest-xlarge", "macos-latest-large", "macos-15-xlarge", "macos-15-large", "macos-15", "macos-14-xl", "macos-14-xlarge", "macos-14-large", "macos-14", "macos-13-xl", "macos-13-xlarge", "macos-13-large", "macos-13", "self-hosted", "x64", "arm", "arm64", "linux", "macos", "windows". if it is a custom label for self-hosted runner, set list of labels in actionlint.yaml config file [runner-label]
+   |
+10 |         os: [macos-latest, linux-latest]
+   |                            ^~~~~~~~~~~~~
+test.yaml:13:41: "github.event.head_commit.message" is potentially untrusted. avoid using it directly in inline scripts. instead, pass it through an environment variable. see https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions for more details [expression]
+   |
+13 |       - run: echo "Checking commit '${{ github.event.head_commit.message }}'"
+   |                                         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+test.yaml:17:11: input "node_version" is not defined in action "actions/setup-node@v4". available inputs are "always-auth", "architecture", "cache", "cache-dependency-path", "check-latest", "node-version", "node-version-file", "registry-url", "scope", "token" [action]
+   |
+17 |           node_version: 18.x
+   |           ^~~~~~~~~~~~~
+test.yaml:21:20: property "platform" is not defined in object type {os: string} [expression]
+   |
+21 |           key: ${{ matrix.platform }}-node-${{ hashFiles('**/package-lock.json') }}
+   |                    ^~~~~~~~~~~~~~~
+test.yaml:22:17: receiver of object dereference "permissions" must be type of object but got "string" [expression]
+   |
+22 |         if: ${{ github.repository.permissions.admin == true }}
+   |                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+```
 
-The backend is container-ready with `backend/Dockerfile`. Configure these values
-in the backend host's secret/environment settings:
+## Quick start
 
-- `APP_ENV=production`
-- `DATABASE_URL` for PostgreSQL with `sslmode=require` or stronger
-- `JWT_SECRET_KEY` with at least 32 random characters
-- `FRONTEND_ORIGINS` with the exact Netlify/custom-domain HTTPS origin(s)
-- `JWT_ACCESS_TOKEN_MINUTES` and `AUTH_RATE_LIMIT_PER_MINUTE` as desired
+Install `actionlint` command by downloading [the released binary][releases] or by Homebrew or by `go install`. See
+[the installation document][install] for more details like how to manage the command with several package managers
+or run via Docker container.
 
-Back up and test database migrations on staging before production. The API does
-not run schema migrations at startup. Do not commit, push, merge, or deploy this
-work until the local changes, database compatibility, and staging flow have
-been approved and verified.
+```sh
+go install github.com/rhysd/actionlint/cmd/actionlint@latest
+```
 
-## Current limitations to resolve before public launch
+Basically all you need to do is run the `actionlint` command in your repository. actionlint automatically detects workflows and
+checks errors. actionlint focuses on finding out mistakes. It tries to catch errors as much as possible and make false positives
+as minimal as possible.
 
-- The PostgreSQL service in the current local environment was unavailable during
-  the latest read-only schema check. Production migration compatibility still
-  needs verification against the real database.
-- The authentication rate limit is held in process memory. Apply a shared
-  gateway/WAF rate limit at the hosting edge before scaling to multiple backend
-  workers or instances.
-- The tax estimator is scoped to the tax year and cases documented in its
-  source; it is an estimate, not a filing service.
-- Receipt OCR requires the Tesseract executable; the backend container includes
-  it, while other deployment environments must install it separately.
+```sh
+actionlint
+```
+
+Another option to try actionlint is [the online playground][playground]. Your browser can run actionlint through WebAssembly.
+
+See [the usage document][usage] for more details.
+
+## Documents
+
+- [Checks][checks]: Full list of all checks done by actionlint with example inputs, outputs, and playground links.
+- [Installation][install]: Installation instructions. Prebuilt binaries, a Docker image, building from source, a download script
+  (for CI), supports by several package managers are available.
+- [Usage][usage]: How to use `actionlint` command locally or on GitHub Actions, the online playground, an official Docker image,
+  and integrations with reviewdog, Problem Matchers, super-linter, pre-commit, VS Code.
+- [Configuration][config]: How to configure actionlint behavior. Currently, the labels of self-hosted runners, the configuration
+  variables, and ignore patterns of errors for each file paths can be set.
+- [Go API][api]: How to use actionlint as Go library.
+- [References][refs]: Links to resources.
+
+## Bug reporting
+
+When you see some bugs or false positives, it is helpful to [file a new issue][issue-form] with a minimal example
+of input. Giving me some feedbacks like feature requests or ideas of additional checks is also welcome.
+
+See the [contribution guide](./CONTRIBUTING.md) for more details.
+
+## License
+
+actionlint is distributed under [the MIT license](./LICENSE.txt).
+
+[ci-badge]: https://github.com/rhysd/actionlint/actions/workflows/ci.yaml/badge.svg
+[ci]: https://github.com/rhysd/actionlint/actions/workflows/ci.yaml
+[apidoc-badge]: https://pkg.go.dev/badge/github.com/rhysd/actionlint.svg
+[apidoc]: https://pkg.go.dev/github.com/rhysd/actionlint
+[repo]: https://github.com/rhysd/actionlint
+[playground]: https://rhysd.github.io/actionlint/
+[shellcheck]: https://github.com/koalaman/shellcheck
+[pyflakes]: https://github.com/PyCQA/pyflakes
+[syntax-doc]: https://docs.github.com/en/actions/reference/workflow-syntax-for-github-actions
+[filter-pattern-doc]: https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#filter-pattern-cheat-sheet
+[script-injection-doc]: https://docs.github.com/en/actions/learn-github-actions/security-hardening-for-github-actions#understanding-the-risk-of-script-injections
+[releases]: https://github.com/rhysd/actionlint/releases
+[checks]: https://github.com/rhysd/actionlint/blob/v1.7.7/docs/checks.md
+[install]: https://github.com/rhysd/actionlint/blob/v1.7.7/docs/install.md
+[usage]: https://github.com/rhysd/actionlint/blob/v1.7.7/docs/usage.md
+[config]: https://github.com/rhysd/actionlint/blob/v1.7.7/docs/config.md
+[api]: https://github.com/rhysd/actionlint/blob/v1.7.7/docs/api.md
+[refs]: https://github.com/rhysd/actionlint/blob/v1.7.7/docs/reference.md
+[issue-form]: https://github.com/rhysd/actionlint/issues/new

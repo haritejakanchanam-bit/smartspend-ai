@@ -10,9 +10,19 @@ python-multipart<1,>=0.0.9
 python-dotenv==1.2.2
 redis<7,>=5
 cryptography<51,>=50.0.0
+<<<<<<< HEAD
+Pillow==13.0.0
+pytesseract<1,>=0.3.13
+boto3<2,>=1.35.0
+=======
 Pillow<13,>=12.3.0
 pytesseract<1,>=0.3.13
+>>>>>>> staging
 
 [dev]
 pytest>=9.0.0
 pytest-asyncio>=0.23.0
+<<<<<<< HEAD
+aiosmtpd<2,>=1.4.4
+=======
+>>>>>>> staging
