@@ -1,11 +1,14 @@
 """PostgreSQL 14 RLS enforcement tests using smartspend_rls_test role."""
 
 import os
+import uuid
 import pytest
 from datetime import datetime, timedelta, timezone
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
+from concurrent.futures import ThreadPoolExecutor
+from app.mfa import _consume_totp_step
 
 from db_safety import DatabaseSafetyError, get_validated_integration_urls
 
@@ -684,9 +687,9 @@ class TestMission3PostgresSecurity:
         assert all(row.user_id == owner_id for row in visible)
         assert not any(row.user_id == other_id for row in visible)
 
-    def test_mfa_replay_counter_column_and_atomic_replay_protection(self, rls_engine, admin_session):
-        user_id = create_test_user(admin_session, "mfa_replay@example.com")
-        has_column = admin_session.execute(text(
+    def test_mfa_replay_counter_column_and_atomic_replay_protection(self, rls_engine, admin_db):
+        user_id = create_test_user(admin_db, "mfa_replay@example.com")
+        has_column = admin_db.execute(text(
             "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
             "WHERE table_schema='public' AND table_name='users' "
             "AND column_name='mfa_last_totp_step')"
@@ -706,16 +709,16 @@ class TestMission3PostgresSecurity:
         with ThreadPoolExecutor(max_workers=2) as pool:
             outcomes = list(pool.map(lambda _: consume(), range(2)))
         assert sorted(outcomes) == [False, True]
-        assert admin_session.execute(text(
+        assert admin_db.execute(text(
             "SELECT mfa_last_totp_step FROM users WHERE id=:uid"
         ), {"uid": user_id}).scalar_one() == counter
 
-    def test_migration_015_exposes_only_enabled_users_encrypted_mfa_value(self, db, admin_session):
-        user_id = create_test_user(admin_session, "mfa_secret_lookup@example.com")
-        admin_session.execute(text(
+    def test_migration_015_exposes_only_enabled_users_encrypted_mfa_value(self, db, admin_db):
+        user_id = create_test_user(admin_db, "mfa_secret_lookup@example.com")
+        admin_db.execute(text(
             "UPDATE users SET mfa_enabled=true, mfa_secret_encrypted='ciphertext' WHERE id=:uid"
         ), {"uid": user_id})
-        admin_session.commit()
+        admin_db.commit()
         available = db.execute(text(
             "SELECT auth_get_mfa_secret_for_login(:uid)"
         ), {"uid": user_id}).scalar_one()
@@ -741,19 +744,19 @@ class TestMission3PostgresSecurity:
 class TestMigration012AccountDeletion:
     """Test that account deletion flows work correctly with new restrictions."""
 
-    def test_account_deletion_requires_controlled_flow(self, db_session, admin_session):
-        user_id = create_test_user(admin_session, "account_delete_flow@example.com")
-        exists_before = admin_session.execute(
+    def test_account_deletion_requires_controlled_flow(self, db, admin_db):
+        user_id = create_test_user(admin_db, "account_delete_flow@example.com")
+        exists_before = admin_db.execute(
             text("SELECT COUNT(*) FROM users WHERE id = :uid"), {"uid": user_id}
         ).scalar()
         assert exists_before == 1
 
-        is_security_definer = db_session.execute(text(
+        is_security_definer = db.execute(text(
             "SELECT prosecdef FROM pg_proc WHERE proname = 'auth_update_user_password'"
         )).scalar()
         assert is_security_definer, "auth_update_user_password should be SECURITY DEFINER"
 
-        no_direct_delete = db_session.execute(text("""
+        no_direct_delete = db.execute(text("""
             SELECT COUNT(*) FROM information_schema.table_privileges
             WHERE table_name = 'users' AND privilege_type = 'DELETE' AND grantee = 'smartspend_rls_test'
         """)).scalar() == 0
