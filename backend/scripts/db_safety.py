@@ -23,7 +23,8 @@ LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 SHARED_LOCAL_PORTS = frozenset({5432, 5433})
 CI_SERVICE_PORT = 5432
 CI_SERVICE_DATABASE = "smartspend_test"
-CI_SERVICE_USER = "smartspend_test"
+CI_SERVICE_ADMIN_USER = "smartspend_test"
+CI_SERVICE_RLS_USER = "smartspend_rls_test"
 
 FORBIDDEN_DATABASE_NAMES = frozenset({
     "smartspend",
@@ -91,17 +92,27 @@ def integration_opt_in_enabled() -> bool:
     return os.getenv(INTEGRATION_OPT_IN_ENV, "").strip() == "1"
 
 
-def validate_ci_service_url(url: str) -> PgTarget:
-    """Allow only the ephemeral GitHub Actions PostgreSQL service container."""
+def validate_ci_service_url(url: str, *, role: str = "admin") -> PgTarget:
+    """Allow only the ephemeral GitHub Actions PostgreSQL service container.
+
+    Two explicitly defined CI identities are supported:
+    - Admin role (smartspend_test): for schema creation and migration execution
+    - RLS role (smartspend_rls_test): for RLS policy integration tests
+    """
     if not is_ci_service():
         raise DatabaseSafetyError("CI service target is permitted only inside GitHub Actions.")
     target = parse_pg_target(url)
     if target.host not in LOOPBACK_HOSTS:
         raise DatabaseSafetyError("CI service target must use loopback host.")
-    if target.port != CI_SERVICE_PORT or target.database != CI_SERVICE_DATABASE or target.username != CI_SERVICE_USER:
+    if target.port != CI_SERVICE_PORT or target.database != CI_SERVICE_DATABASE:
         raise DatabaseSafetyError(
             "CI service target must be the ephemeral GitHub Actions PostgreSQL service "
             f"on port {CI_SERVICE_PORT} with database '{CI_SERVICE_DATABASE}'."
+        )
+    expected_user = CI_SERVICE_ADMIN_USER if role == "admin" else CI_SERVICE_RLS_USER
+    if target.username != expected_user:
+        raise DatabaseSafetyError(
+            f"CI service {role} role must use user '{expected_user}', got '{target.username}'."
         )
     return target
 
@@ -147,14 +158,15 @@ def resolve_integration_targets(*, require_rls_role: bool = False) -> tuple[PgTa
     if is_ci_service():
         admin_url = os.getenv("ADMIN_DATABASE_URL")
         rls_url = os.getenv("RLS_TEST_DATABASE_URL") if require_rls_role else None
-        validator = validate_ci_service_url
+        admin = validate_ci_service_url(admin_url, role="admin")
+        rls = validate_ci_service_url(rls_url, role="rls") if require_rls_role else None
     else:
         admin_url = os.getenv(INTEGRATION_ADMIN_URL_ENV)
         rls_url = os.getenv(INTEGRATION_RLS_URL_ENV) if require_rls_role else None
         validator = validate_dedicated_integration_url
+        admin = validator(admin_url)
+        rls = validator(rls_url) if require_rls_role else None
 
-    admin = validator(admin_url)
-    rls = validator(rls_url) if require_rls_role else None
     if rls is not None and (rls.host, rls.port, rls.database) != (admin.host, admin.port, admin.database):
         raise DatabaseSafetyError("RLS role and admin URLs must target the same isolated database.")
     return admin, rls
