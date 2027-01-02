@@ -290,9 +290,11 @@ jobs:
 
       - name: Configure Playwright environment
         run: |
-          echo "PLAYWRIGHT_BASE_URL=http://localhost:5173" >> "$GITHUB_ENV"
-          echo "E2E_BASE_URL=http://localhost:5173" >> "$GITHUB_ENV"
-          echo "VITE_API_BASE_URL=http://localhost:8000" >> "$GITHUB_ENV"
+          {
+            echo "PLAYWRIGHT_BASE_URL=http://localhost:5173"
+            echo "E2E_BASE_URL=http://localhost:5173"
+            echo "VITE_API_BASE_URL=http://localhost:8000"
+          } >> "$GITHUB_ENV"
 
       - name: Run Playwright E2E tests
         working-directory: frontend

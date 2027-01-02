@@ -59,7 +59,7 @@ jobs:
 
           if [ -z "$CHECK_RUNS" ]; then
             echo "::error::No check runs found for commit ${{ github.sha }}"
-            echo "ci_status=failed" >> $GITHUB_OUTPUT
+            echo "ci_status=failed" >> "${GITHUB_OUTPUT}"
             exit 1
           fi
 
@@ -90,12 +90,12 @@ jobs:
           done
 
           if [ "$FAILED" -eq 1 ]; then
-            echo "ci_status=failed" >> $GITHUB_OUTPUT
+            echo "ci_status=failed" >> "${GITHUB_OUTPUT}"
             exit 1
           fi
 
           echo "All required CI checks passed for commit ${{ github.sha }}"
-          echo "ci_status=success" >> $GITHUB_OUTPUT
+          echo "ci_status=success" >> "${GITHUB_OUTPUT}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -414,8 +414,8 @@ jobs:
             API_URL="https://api.smartspend.ai"
             FRONTEND_URL="https://app.smartspend.ai"
           fi
-          echo "API_URL=$API_URL" >> $GITHUB_ENV
-          echo "FRONTEND_URL=$FRONTEND_URL" >> $GITHUB_ENV
+          echo "API_URL=$API_URL" >> "${GITHUB_ENV}"
+          echo "FRONTEND_URL=$FRONTEND_URL" >> "${GITHUB_ENV}"
 
       - name: Verify deployment configuration exists
         run: |
