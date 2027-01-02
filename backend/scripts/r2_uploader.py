@@ -567,6 +567,58 @@ def upload_to_r2(
     raise R2UploadError("Upload loop terminated unexpectedly", exit_code=1)
 
 
+def upload_encrypted_backup_to_r2(
+    encrypted_path: Path,
+    r2_config: Dict[str, Any],
+    backup_id: str,
+) -> Dict[str, Any]:
+    """Wrapper for upload_to_r2 that generates object key from backup_id.
+
+    This provides a stable API for backup_database.py which expects:
+    - encrypted_path: Path to encrypted .enc file
+    - r2_config: R2 configuration dict
+    - backup_id: Unique backup identifier (used to generate object key)
+
+    Returns dict with "metadata" key containing:
+    - status: "completed" or error status
+    - r2_object_key: The R2 object key used
+    - remote_size: Size of uploaded object in bytes
+    - local_sha256: SHA-256 of local encrypted file
+    """
+    from datetime import datetime, timezone
+
+    # Generate object key from backup_id and timestamp
+    timestamp_utc = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    object_key = get_object_key(backup_id, timestamp_utc)
+
+    # Compute local SHA-256 and size for the wrapper response
+    sha256 = hashlib.sha256()
+    file_size = 0
+    with open(encrypted_path, "rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
+            sha256.update(chunk)
+            file_size += len(chunk)
+    local_sha256 = sha256.hexdigest()
+
+    # Call the core upload function
+    upload_result = upload_to_r2(
+        encrypted_path=encrypted_path,
+        r2_config=r2_config,
+        object_key=object_key,
+        expected_size=file_size,
+    )
+
+    # Transform to the expected response format
+    return {
+        "metadata": {
+            "status": upload_result.get("status", "completed"),
+            "r2_object_key": upload_result.get("key", object_key),
+            "remote_size": upload_result.get("size", file_size),
+            "local_sha256": upload_result.get("sha256_local", local_sha256),
+        }
+    }
+
+
 def _resolve_r2_keys(r2_config: Dict[str, Any]) -> Tuple[str, str]:
     """Resolve R2 keys from the config dict, falling back to env vars.
 
@@ -869,6 +921,58 @@ def upload_to_r2(
 
     # Should never reach here
     raise R2UploadError("Upload loop terminated unexpectedly", exit_code=1)
+
+
+def upload_encrypted_backup_to_r2(
+    encrypted_path: Path,
+    r2_config: Dict[str, Any],
+    backup_id: str,
+) -> Dict[str, Any]:
+    """Wrapper for upload_to_r2 that generates object key from backup_id.
+
+    This provides a stable API for backup_database.py which expects:
+    - encrypted_path: Path to encrypted .enc file
+    - r2_config: R2 configuration dict
+    - backup_id: Unique backup identifier (used to generate object key)
+
+    Returns dict with "metadata" key containing:
+    - status: "completed" or error status
+    - r2_object_key: The R2 object key used
+    - remote_size: Size of uploaded object in bytes
+    - local_sha256: SHA-256 of local encrypted file
+    """
+    from datetime import datetime, timezone
+
+    # Generate object key from backup_id and timestamp
+    timestamp_utc = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    object_key = get_object_key(backup_id, timestamp_utc)
+
+    # Compute local SHA-256 and size for the wrapper response
+    sha256 = hashlib.sha256()
+    file_size = 0
+    with open(encrypted_path, "rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
+            sha256.update(chunk)
+            file_size += len(chunk)
+    local_sha256 = sha256.hexdigest()
+
+    # Call the core upload function
+    upload_result = upload_to_r2(
+        encrypted_path=encrypted_path,
+        r2_config=r2_config,
+        object_key=object_key,
+        expected_size=file_size,
+    )
+
+    # Transform to the expected response format
+    return {
+        "metadata": {
+            "status": upload_result.get("status", "completed"),
+            "r2_object_key": upload_result.get("key", object_key),
+            "remote_size": upload_result.get("size", file_size),
+            "local_sha256": upload_result.get("sha256_local", local_sha256),
+        }
+    }
 
 
 def _resolve_r2_keys(r2_config: Dict[str, Any]) -> Tuple[str, str]:
@@ -1224,6 +1328,58 @@ def upload_to_r2(
     raise R2UploadError("Upload loop terminated unexpectedly", exit_code=1)
 
 
+def upload_encrypted_backup_to_r2(
+    encrypted_path: Path,
+    r2_config: Dict[str, Any],
+    backup_id: str,
+) -> Dict[str, Any]:
+    """Wrapper for upload_to_r2 that generates object key from backup_id.
+
+    This provides a stable API for backup_database.py which expects:
+    - encrypted_path: Path to encrypted .enc file
+    - r2_config: R2 configuration dict
+    - backup_id: Unique backup identifier (used to generate object key)
+
+    Returns dict with "metadata" key containing:
+    - status: "completed" or error status
+    - r2_object_key: The R2 object key used
+    - remote_size: Size of uploaded object in bytes
+    - local_sha256: SHA-256 of local encrypted file
+    """
+    from datetime import datetime, timezone
+
+    # Generate object key from backup_id and timestamp
+    timestamp_utc = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    object_key = get_object_key(backup_id, timestamp_utc)
+
+    # Compute local SHA-256 and size for the wrapper response
+    sha256 = hashlib.sha256()
+    file_size = 0
+    with open(encrypted_path, "rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
+            sha256.update(chunk)
+            file_size += len(chunk)
+    local_sha256 = sha256.hexdigest()
+
+    # Call the core upload function
+    upload_result = upload_to_r2(
+        encrypted_path=encrypted_path,
+        r2_config=r2_config,
+        object_key=object_key,
+        expected_size=file_size,
+    )
+
+    # Transform to the expected response format
+    return {
+        "metadata": {
+            "status": upload_result.get("status", "completed"),
+            "r2_object_key": upload_result.get("key", object_key),
+            "remote_size": upload_result.get("size", file_size),
+            "local_sha256": upload_result.get("sha256_local", local_sha256),
+        }
+    }
+
+
 def _resolve_r2_keys(r2_config: Dict[str, Any]) -> Tuple[str, str]:
     """Resolve R2 keys from the config dict, falling back to env vars.
 
@@ -1575,6 +1731,58 @@ def upload_to_r2(
 
     # Should never reach here
     raise R2UploadError("Upload loop terminated unexpectedly", exit_code=1)
+
+
+def upload_encrypted_backup_to_r2(
+    encrypted_path: Path,
+    r2_config: Dict[str, Any],
+    backup_id: str,
+) -> Dict[str, Any]:
+    """Wrapper for upload_to_r2 that generates object key from backup_id.
+
+    This provides a stable API for backup_database.py which expects:
+    - encrypted_path: Path to encrypted .enc file
+    - r2_config: R2 configuration dict
+    - backup_id: Unique backup identifier (used to generate object key)
+
+    Returns dict with "metadata" key containing:
+    - status: "completed" or error status
+    - r2_object_key: The R2 object key used
+    - remote_size: Size of uploaded object in bytes
+    - local_sha256: SHA-256 of local encrypted file
+    """
+    from datetime import datetime, timezone
+
+    # Generate object key from backup_id and timestamp
+    timestamp_utc = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    object_key = get_object_key(backup_id, timestamp_utc)
+
+    # Compute local SHA-256 and size for the wrapper response
+    sha256 = hashlib.sha256()
+    file_size = 0
+    with open(encrypted_path, "rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
+            sha256.update(chunk)
+            file_size += len(chunk)
+    local_sha256 = sha256.hexdigest()
+
+    # Call the core upload function
+    upload_result = upload_to_r2(
+        encrypted_path=encrypted_path,
+        r2_config=r2_config,
+        object_key=object_key,
+        expected_size=file_size,
+    )
+
+    # Transform to the expected response format
+    return {
+        "metadata": {
+            "status": upload_result.get("status", "completed"),
+            "r2_object_key": upload_result.get("key", object_key),
+            "remote_size": upload_result.get("size", file_size),
+            "local_sha256": upload_result.get("sha256_local", local_sha256),
+        }
+    }
 
 
 def _resolve_r2_keys(r2_config: Dict[str, Any]) -> Tuple[str, str]:

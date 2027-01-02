@@ -658,7 +658,7 @@ if openapi_response.status_code == 200:
 
         if original_key:
             os.environ["MFA_ENCRYPTION_KEY"] = original_key
-            else:
+        else:
             os.environ.pop("MFA_ENCRYPTION_KEY", None)
 
     def test_mfa_get_encryption_key_helper(self):

@@ -301,8 +301,9 @@ def get_outbox_metrics(db_factory) -> dict[str, Any]:
     from sqlalchemy import func, select
     from datetime import datetime, timezone
 
-    db = db_factory()
+    db = None
     try:
+        db = db_factory()
         # Count by status
         status_counts = db.execute(
             select(NotificationOutbox.status, func.count(NotificationOutbox.id))
@@ -339,4 +340,5 @@ def get_outbox_metrics(db_factory) -> dict[str, Any]:
         # Never surface raw exception text (may contain connection details) to callers.
         return {"error": "metrics_unavailable"}
     finally:
-        db.close()
+        if db is not None:
+            db.close()
