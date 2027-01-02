@@ -237,6 +237,51 @@ def confirm_mfa(data: MfaConfirmRequest, request: Request, db: Session = Depends
     }
 
 
+@router.post("/confirm")
+def confirm_mfa(data: MfaConfirmRequest, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rate_limiter.enforce("mfa-confirm-user", str(user.id), 10, 3600)
+    if user.mfa_enabled:
+        raise HTTPException(status_code=409, detail="Two-factor authentication is already enabled")
+    if not user.mfa_secret_encrypted:
+        raise HTTPException(status_code=400, detail="Start MFA enrollment before confirming")
+    cipher = _mfa_fernet()
+    secret_b32 = cipher.decrypt(user.mfa_secret_encrypted.encode("ascii")).decode("ascii")
+    if not verify_totp_code(secret_b32, data.code):
+        log_security_event("auth.mfa.confirm_failed", outcome="failure", user_id=user.id, ip_address=request_ip(request), db=db)
+        db.commit()
+        raise HTTPException(status_code=400, detail="Invalid authenticator code")
+
+    db.query(MfaRecoveryCode).filter(MfaRecoveryCode.user_id == user.id).delete()
+    recovery_codes = [f"{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}" for _ in range(8)]
+    for code in recovery_codes:
+        db.add(MfaRecoveryCode(user_id=user.id, code_hash=_hash_recovery_code(user.id, code)))
+    enabled = db.execute(
+        text("UPDATE users SET mfa_enabled=true WHERE id=:uid AND mfa_enabled=false AND mfa_secret_encrypted IS NOT NULL"),
+        {"uid": user.id},
+    )
+    if enabled.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="MFA enrollment state changed; start enrollment again")
+    user.mfa_enabled = True
+    subj, text_body, html_body = render_email_template("mfa_enabled")
+    queue_email(
+        db, event_type="mfa_enabled", recipient=user.email,
+        subject=subj, body=text_body, html_body=html_body,
+        idempotency_key=f"mfa-enabled:{user.id}:{int(time.time())}",
+    )
+    try:
+        log_security_event("auth.mfa.enabled", user_id=user.id, ip_address=request_ip(request), db=db, required=True)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise HTTPException(status_code=500, detail="Failed to record security audit")
+    return {
+        "mfa_enabled": True,
+        "recovery_codes": recovery_codes,
+        "message": "Two-factor authentication enabled. Store these recovery codes safely; they will not be shown again.",
+    }
+
+
 @router.post("/disable")
 def disable_mfa(data: MfaDisableRequest, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     rate_limiter.enforce("mfa-disable-user", str(user.id), 10, 3600)

@@ -6,8 +6,8 @@ It does not copy or migrate any user records.
 """
 
 import argparse
-import getpass
 import hashlib
+import getpass
 import os
 import sys
 
@@ -43,6 +43,7 @@ def initialize_empty_database(
             and records a bootstrap baseline without executing migrations.
             Required for SQLite test fixtures. Must be passed explicitly by
             test callers; not inferred from dialect.
+
     """
     if not confirmed_empty_database:
         raise ValueError("Explicit confirmation is required before bootstrapping a database")
@@ -64,6 +65,7 @@ def initialize_empty_database(
         from app.models import finance, privacy, tax, transaction, user, schema_migration  # noqa: F401
         from app.models.schema_migration import SchemaMigration
         from scripts.migrate import apply_pending, discover_migrations
+        from scripts.ci_init_database import LEGACY_SCHEMA_SQL
 
         with engine.begin() as connection:
             existing_tables = inspect(connection).get_table_names()

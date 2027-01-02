@@ -165,6 +165,28 @@ def derive_key_from_password(password: str, salt: bytes) -> bytes:
 
 
 # ============================================================
+# Encryption Format Constants
+# ============================================================
+
+# Magic header bytes (4 bytes, big-endian)
+MAGIC_HEADER = b"SSEB"  # SmartSpend Encrypted Backup
+
+# Format versions
+FORMAT_V1 = 1
+
+# Key size for AES-256 (32 bytes)
+KEY_SIZE = 32
+
+# Nonce size for GCM (12 bytes is recommended for GCM)
+NONCE_SIZE = 12
+
+# AAD (Additional Authenticated Data) structure size
+AAD_BACKUP_ID_SIZE = 16  # First 16 bytes of UUID
+
+# Minimum encrypted file size: header + nonce + minimum ciphertext
+MINIMUM_ENCRYPTED_SIZE = 4 + NONCE_SIZE  # 16 bytes absolute minimum
+
+# ============================================================
 # Encryption Format: Versioned Structure
 # ============================================================
 
@@ -180,7 +202,7 @@ def derive_key_from_password(password: str, salt: bytes) -> bytes:
 # 4 (magic) + 2 (version) + 16 (backup_id) + 12 (nonce) + 16 (tag) = 48 bytes
 # Ciphertext = original_size (no expansion for AES-GCM, which is stream cipher)
 
-# When encrypting, AESGCM produces: ciphertext + 16-byte tag internally.
+# When encrypting, AESGCM.encrypt() returns ciphertext + tag combined together.
 # The tag is stored appended to the ciphertext.
 
 # Encrypted file binary layout (all big-endian):
@@ -188,7 +210,7 @@ def derive_key_from_password(password: str, salt: bytes) -> bytes:
 # | SSEB (4 bytes)       | v1 (2)   | UUID (16) | Nonce (12) | Ciphertext+Tag (N) |
 # +----------------------+--------+------+--------+---------------------+----+
 
-# When writing: AESGCM.encrypt() returns ciphertext + tag combined.
+# When writing: AESGCM.encrypt() returns ciphertext + tag combined together.
 # When reading: we split ciphertext and tag manually for clarity.
 
 # ============================================================
@@ -515,6 +537,15 @@ def decrypt_restore_file(
         if output_path.exists():
             output_path.unlink(missing_ok=True)
         raise BackupError(f"Failed to write decrypted output: {exc}") from exc
+
+
+# ============================================================
+# Logging
+# ============================================================
+
+import logging
+
+logger = logging.getLogger("backup_encryption")
 
 
 # ============================================================

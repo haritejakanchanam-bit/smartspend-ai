@@ -253,7 +253,7 @@ def insert_synthetic_test_data(engine: Engine) -> None:
     # inserts do not collide with existing explicit IDs.
     with engine.begin() as conn:
         seq_result = conn.exec_driver_sql(
-            "SELECT pg_get_serial_sequence('users', 'id')"
+            "SELECT pg_get_serial_sequence('users', 'id)"
         ).scalar()
         if seq_result:
             max_id = conn.exec_driver_sql("SELECT COALESCE(MAX(id), 0) FROM users").scalar()

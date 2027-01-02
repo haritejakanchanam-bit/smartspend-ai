@@ -16,8 +16,17 @@ class SharedCounterBackend:
 
     def increment(self, key, window_seconds):
         with self.lock:
-            self.counts[key] += 1
-            return self.counts[key], window_seconds
+            count, expires_at = self.counts.get(key, (0, 0))
+            now = __import__('time').time()
+            if expires_at <= now:
+                count, expires_at = 0, now + window_seconds
+            count += 1
+            self.counts[key] = (count, expires_at)
+            return count, max(1, int(expires_at - __import__('time').time()))
+
+    def clear(self):
+        with self.lock:
+            self.counts.clear()
 
 
 class UnavailableBackend:

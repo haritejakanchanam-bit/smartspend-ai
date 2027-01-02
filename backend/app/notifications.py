@@ -76,7 +76,7 @@ def render_email_template(event_type: str, **context: str) -> tuple[str, str, st
         "password_changed": (
             "Your SmartSpend AI password was changed",
             "Your SmartSpend AI password was updated and all active sessions were signed out. If you did not make this change, reset your password immediately.",
-            "<p>Your <strong>SmartSpend AI</strong> password was updated and all active sessions were signed out.</p><p>If you did not make this change, reset your password immediately.</p>",
+            "<p>Your <strong>SmartSpend AI</strong> password was updated and all active sessions were signed out.</p><p>If you did not make this change, you can safely ignore this message.</p>",
         ),
         "email_change": (
             "Confirm your new SmartSpend AI email address",
@@ -301,9 +301,8 @@ def get_outbox_metrics(db_factory) -> dict[str, Any]:
     from sqlalchemy import func, select
     from datetime import datetime, timezone
 
-    db = None
+    db = db_factory()
     try:
-        db = db_factory()
         # Count by status
         status_counts = db.execute(
             select(NotificationOutbox.status, func.count(NotificationOutbox.id))
@@ -340,5 +339,4 @@ def get_outbox_metrics(db_factory) -> dict[str, Any]:
         # Never surface raw exception text (may contain connection details) to callers.
         return {"error": "metrics_unavailable"}
     finally:
-        if db is not None:
-            db.close()
+        db.close()

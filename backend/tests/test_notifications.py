@@ -43,6 +43,10 @@ def make_test_db():
     return engine, sessionmaker(bind=engine)
 
 
+def fake_sender(*args):
+    pass
+
+
 class NotificationOutboxTests(unittest.TestCase):
     def setUp(self):
         self.engine, self.SessionFactory = make_test_db()
@@ -224,7 +228,6 @@ class NotificationOutboxTests(unittest.TestCase):
     def test_skip_locked_prevents_concurrent_processing(self):
         """PostgreSQL SKIP LOCKED prevents two workers processing same batch."""
         # This test verifies the query uses with_for_update(skip_locked=True)
-        # In SQLite we can't test actual locking, but we verify the query structure
         from app.notifications import process_outbox_batch
         import inspect
         source = inspect.getsource(process_outbox_batch)

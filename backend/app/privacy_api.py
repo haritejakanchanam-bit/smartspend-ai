@@ -355,10 +355,10 @@ def admin_list_privacy_requests(
         query = query.filter(PrivacyRequest.request_type == request_type)
     rows = query.order_by(PrivacyRequest.created_at.asc()).offset(offset).limit(limit).all()
     return [{"id": row.id, "user_id": row.user_id, "type": row.request_type, "status": row.status,
-             "message": row.message, "created_at": row.created_at, "updated_at": row.updated_at,
-             "history": [{"status": h.new_status, "message": h.public_message, "staff_note": h.staff_note, "created_at": h.created_at}
-                         for h in db.query(PrivacyRequestHistory).filter_by(request_id=row.id).order_by(PrivacyRequestHistory.created_at).all()]}
-            for row in rows]
+              "message": row.message, "created_at": row.created_at, "updated_at": row.updated_at,
+              "history": [{"status": h.new_status, "message": h.public_message, "staff_note": h.staff_note, "created_at": h.created_at}
+                          for h in db.query(PrivacyRequestHistory).filter_by(request_id=row.id).order_by(PrivacyRequestHistory.created_at).all()]}
+             for row in rows]
 
 
 @router.patch("/admin/requests/{request_id}")

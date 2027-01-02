@@ -4,7 +4,7 @@ IMPORTANT: This file MUST run before any test modules import backend.app.
 The database engine is created at module import time, so environment variables
 must be set BEFORE importing backend.app.database or backend.app.main.
 
-SAFETY: ordinary pytest runs are pinned to SQLite.  A PostgreSQL connection is
+SAFETY: ordinary pytest runs are pinned to SQLite. A PostgreSQL connection is
 permitted ONLY with explicit opt-in (SMARTSPEND_PG_INTEGRATION=1) plus a
 validated dedicated database, or inside the ephemeral GitHub Actions service.
 An inherited DATABASE_URL or backend/.env value can never redirect ordinary
@@ -28,6 +28,13 @@ from db_safety import (  # noqa: E402
     is_ci_service,
     resolve_integration_targets,
 )
+
+# Set test environment variables BEFORE any project modules are imported.
+# This ensures the SQLAlchemy engine is created with the test DATABASE_URL.
+# Only set DATABASE_URL to SQLite if it is not already a PostgreSQL URL,
+# so that PostgreSQL integration tests can run with a real database.
+if "DATABASE_URL" not in os.environ or not os.environ["DATABASE_URL"].startswith("postgresql"):
+    os.environ.setdefault("DATABASE_URL", "sqlite:///./test_security_suite.db")
 
 os.environ.setdefault("APP_ENV", "test")
 os.environ.setdefault("JWT_SECRET_KEY", "test-jwt-secret-key-at-least-32-chars-long")
@@ -57,4 +64,6 @@ if _pg_allowed:
     os.environ["SMARTSPEND_ORDINARY_PYTEST"] = "0"
 else:
     os.environ["SMARTSPEND_ORDINARY_PYTEST"] = "1"
-    os.environ["DATABASE_URL"] = "sqlite:///./test_security_suite.db"
+    # Only override DATABASE_URL if it's not already a PostgreSQL URL
+    if not os.environ.get("DATABASE_URL", "").startswith("postgresql"):
+        os.environ["DATABASE_URL"] = "sqlite:///./test_security_suite.db"

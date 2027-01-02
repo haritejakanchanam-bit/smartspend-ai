@@ -432,10 +432,12 @@ def verify_encrypted_backup_format(encrypted_path: Path, expected_backup_id: Opt
     if len(content) < 22:
         raise RestoreError("Encrypted file too small for backup ID", exit_code=1)
     backup_id_bytes = content[6:22]
+
     # Read nonce (bytes 22-34)
     if len(content) < 34:
         raise RestoreError("Encrypted file too small for nonce", exit_code=1)
     nonce = content[22:34]
+
     # Rest is ciphertext + tag
     remaining = content[34:]
 
@@ -625,11 +627,7 @@ def download_backup_from_r2(
         )
     )
     bucket = r2_config["bucket"]
-    try:
-        access_key_id, secret_access_key = _resolve_r2_keys(r2_config)
-    except Exception:
-        access_key_id = r2_config.get("access_key_id", "") or os.getenv("CLOUDFLARE_R2_ACCESS_KEY_ID", "")
-        secret_access_key = r2_config.get("secret_access_key", "") or os.getenv("CLOUDFLARE_R2_SECRET_ACCESS_KEY", "")
+    access_key_id, secret_access_key = _resolve_r2_keys(r2_config)
 
     config = Config(
         retries={"max_attempts": 0},
@@ -937,7 +935,7 @@ def main() -> int:
     parser.add_argument(
         "--skip-connectivity-check",
         action="store_true",
-        help="Skip database pre-flight connectivity and emptiness verification.",
+        help="Skip database pre-flight connectivity verification.",
     )
     parser.add_argument(
         "--skip-schema-verification",

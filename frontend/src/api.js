@@ -1,4 +1,3 @@
-
 /**
  * Resolve the API base URL from the environment.
  *

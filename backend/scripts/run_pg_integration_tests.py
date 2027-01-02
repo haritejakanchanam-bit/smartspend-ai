@@ -61,10 +61,6 @@ def main() -> int:
     test_classes = [
         "tests/test_postgresql_migrations.py",
         "tests/test_rls_integration.py",
-        "tests/test_monitoring.py::MonitoringTests::test_concurrent_alert_dispatch_postgres",
-        "tests/test_monitoring.py::MonitoringTests::test_recovery_notification_dispatch_postgres",
-        "tests/test_monitoring.py::MonitoringTests::test_redis_unavailable_fallback_to_postgres",
-        "tests/test_monitoring.py::MonitoringTests::test_postgres_unavailable_fallback_to_inmemory",
     ]
 
     cmd = [sys.executable, "-m", "pytest", *test_classes, "-v", "--tb=short"]

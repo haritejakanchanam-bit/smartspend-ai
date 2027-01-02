@@ -12,8 +12,6 @@ from sqlalchemy import create_engine, inspect, text
 os.environ["APP_ENV"] = "test"
 os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-chars-long"
-# Explicitly set REDIS_URL to empty string to prevent load_dotenv from loading the .env value
-# This ensures in-memory rate limiter is used in tests
 os.environ["REDIS_URL"] = ""
 
 from app.database import Base, get_db

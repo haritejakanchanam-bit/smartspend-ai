@@ -62,6 +62,7 @@ NIGHTLY.lock
 # Tool binaries & downloads
 /actionlint*
 /.gitleaks*
+/gitleaks*
 /*.exe
 /*.zip
 
@@ -83,3 +84,10 @@ backend/smartspend_backend.egg-info/
 
 # Docker override (local dev only)
 /docker-compose.override.yml
+
+# Local-only backup and cookie artifacts
+/cookies.txt
+**/*backup*.dump
+**/*backup*.enc
+/backups/
+*.db-journal

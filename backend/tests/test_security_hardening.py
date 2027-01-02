@@ -7,15 +7,15 @@ import time
 import unittest
 from datetime import datetime, timezone
 
-from fastapi import HTTPException
 from cryptography.fernet import Fernet
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 # CRITICAL: Set environment variables BEFORE importing backend.app modules.
 # The database engine and application are initialized at import time, so
-# DATABASE_URL must be set before importing database.py or main.py.
+# DATABASE_URL must be set before importing backend.app.database or backend.app.main.
 os.environ["APP_ENV"] = "test"
 os.environ["DATABASE_URL"] = "sqlite:///./test_security_suite.db"
 os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-chars-long"
@@ -308,7 +308,7 @@ class SecuritySuiteTests(unittest.TestCase):
         # Build environment with minimal valid config for the target APP_ENV
         env = os.environ.copy()
         env["APP_ENV"] = app_env
-        env["JWT_SECRET_KEY"] = "test-secret-key-at-least-32-characters-long-for-testing"
+        env["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-chars-long"
 
         if app_env in {"staging", "production"}:
             # Provide dummy but valid PostgreSQL URL with TLS for config validation
@@ -361,6 +361,7 @@ if openapi_response.status_code == 200:
         openapi_line = [l for l in result.stdout.split("\n") if l.startswith("OPENAPI_HAS_TEST:")]
 
         self.assertTrue(status_line, f"No STATUS output for {app_env}")
+
         status = int(status_line[0].split(":")[1])
 
         if expected_status is not None:
@@ -379,6 +380,12 @@ if openapi_response.status_code == 200:
 
     def test_test_endpoint_not_exposed_in_staging_and_production(self):
         """Verify /test endpoint is only available in development, not staging/production."""
+        # Test staging - should NOT have /test endpoint
+        self._run_isolated_env_test("staging", expect_test_endpoint=False, expected_status=404)
+
+        # Test production - should NOT have /test endpoint
+        self._run_isolated_env_test("production", expect_test_endpoint=False, expected_status=404)
+
         # Test development - should have /test endpoint
         self._run_isolated_env_test("development", expect_test_endpoint=True, expected_status=200)
 
@@ -406,7 +413,7 @@ if openapi_response.status_code == 200:
         which results in empty string when unset, disabling forwarded header trust.
         """
         # The Dockerfile uses --forwarded-allow-ips=${FORWARDED_ALLOW_IPS:-}
-        # which means empty string when unset, disabling trust.
+        # which means empty string when unset, disabling forwarded header trust.
         # This test ensures the default behavior is secure.
         forwarded_allow_ips = os.getenv("FORWARDED_ALLOW_IPS", "")
         # In production, we should NOT trust all IPs ("*")
@@ -543,13 +550,14 @@ if openapi_response.status_code == 200:
                 os.environ["JWT_SECRET_KEY"] = original_secret
             else:
                 os.environ.pop("JWT_SECRET_KEY", None)
+
     # ============================================================
     # MFA Encryption Validation Tests (Phase 1)
     # ============================================================
 
     def test_mfa_encryption_key_validation_in_staging(self):
         """Verify MFA_ENCRYPTION_KEY validation in staging environment - missing key is a warning, not error.
-        
+
         Unlike JWT_SECRET_KEY, missing MFA_ENCRYPTION_KEY does not prevent startup.
         Users with MFA enabled will be unable to authenticate until configured.
         """
@@ -565,7 +573,7 @@ if openapi_response.status_code == 200:
         original_outbox_key = os.environ.get("OUTBOX_ENCRYPTION_KEY")
 
         # Set same keys for both
-        same_key = "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg="
+        same_key = Fernet.generate_key().decode("ascii")
         os.environ["APP_ENV"] = "production"
         os.environ["MFA_ENCRYPTION_KEY"] = same_key
         os.environ["OUTBOX_ENCRYPTION_KEY"] = same_key
@@ -650,7 +658,7 @@ if openapi_response.status_code == 200:
 
         if original_key:
             os.environ["MFA_ENCRYPTION_KEY"] = original_key
-        else:
+            else:
             os.environ.pop("MFA_ENCRYPTION_KEY", None)
 
     def test_mfa_get_encryption_key_helper(self):
@@ -704,6 +712,7 @@ if openapi_response.status_code == 200:
 
         # Verify MFA uses MFA_ENCRYPTION_KEY correctly (encrypt/decrypt cycle works)
         cipher = _mfa_fernet()
+
         test_data = b"test_secret"
         encrypted = cipher.encrypt(test_data)
         decrypted = cipher.decrypt(encrypted)
@@ -845,7 +854,7 @@ if openapi_response.status_code == 200:
         outbox_decrypted = outbox_cipher.decrypt(outbox_encrypted)
         self.assertEqual(outbox_decrypted, test_payload)
 
-        # Also verify OUTBOX_encrypted data was DIFFERENT from MFA_encrypted data
+        # Also verify OUTBOX-encrypted data was DIFFERENT from MFA_encrypted data
         self.assertNotEqual(mfa_encrypted, outbox_encrypted.decode())
 
     def test_mfa_synthetic_scenario_e_identical_keys_rejected(self):
@@ -959,7 +968,6 @@ if openapi_response.status_code == 200:
             self.fail("OUTBOX key should NOT decrypt MFA-encrypted data")
         except Exception:
             pass  # Expected
-
 
     def test_mfa_enrollment_creates_audit_log(self):
         """Verify MFA enrollment persists both encrypted secret AND audit event atomically."""

@@ -120,7 +120,7 @@ function PrivacyCentre({ user, onUserChange, onAccountDeleted }) {
         method: "POST", body: JSON.stringify(requestForm),
       });
       setRequestForm({ ...requestForm, message: "" });
-      setNotice("Request " + result.id + " was recorded with status “" + result.status + "”. The service owner must review it.");
+      setNotice("Request " + result.id + " was recorded with status \u201c" + result.status + "\u201d. The service owner must review it.");
       const updated = await apiRequest("/privacy/requests");
       setRequests(updated);
     } catch (requestError) {
@@ -194,7 +194,7 @@ function PrivacyCentre({ user, onUserChange, onAccountDeleted }) {
 
       {error && <div className="privacy-alert error" role="alert">{error}</div>}
       {notice && <div className="privacy-alert success" role="status">{notice}</div>}
-      {busy && <p className="privacy-loading" role="status">Updating your privacy information…</p>}
+      {busy && <p className="privacy-loading" role="status">Updating your privacy information\u2026</p>}
 
       <section className="card privacy-section">
         <div className="privacy-section-title"><div><h3>Email verification</h3><p>Account email addresses are not marked as verified until a single-use verification link is completed.</p></div><ShieldCheck size={20} /></div>
@@ -208,7 +208,7 @@ function PrivacyCentre({ user, onUserChange, onAccountDeleted }) {
           <dl className="privacy-profile">
             <div><dt>Name</dt><dd>{inventory.profile.name}</dd></div>
             <div><dt>Email</dt><dd>{inventory.profile.email}</dd></div>
-            <div><dt>Monthly income setting</dt><dd>₹{Number(inventory.profile.monthly_income || 0).toLocaleString("en-IN")}</dd></div>
+            <div><dt>Monthly income setting</dt><dd>\u20b9{Number(inventory.profile.monthly_income || 0).toLocaleString("en-IN")}</dd></div>
           </dl>
           <div className="privacy-record-list">
             {inventory.record_categories.map((item) => <div className="privacy-record-row" key={item.category}><div><strong>{item.category.replaceAll("_", " ")}</strong><span>{item.description}</span><small>Purpose: {item.purpose}</small></div><b>{item.records}</b></div>)}
@@ -236,8 +236,8 @@ function PrivacyCentre({ user, onUserChange, onAccountDeleted }) {
       <section className="card privacy-section">
         <div className="privacy-section-title"><div><h3>Optional choices and consent history</h3><p>Optional analytics are not active in the current app. Turning this on records your choice but does not enable tracking. You can withdraw this choice here at any time.</p></div><ShieldCheck size={20} /></div>
         <label className="privacy-toggle"><input type="checkbox" checked={Boolean(consents?.choices?.optional_analytics)} onChange={(event) => setAnalyticsConsent(event.target.checked)} disabled={busy} /><span>Allow optional product analytics if SmartSpend adds this feature later</span></label>
-        <p className="privacy-note">Service notice version: {consents?.notice_version || inventory?.notice_version || "loading"} · Consent is recorded as an append-only event. Essential account processing is not bundled with this optional choice.</p>
-        {!!consents?.history?.length && <ul className="privacy-history">{consents.history.map((event, index) => <li key={String(event.timestamp) + index}><span>{event.purpose.replaceAll("_", " ")} · {event.action.replaceAll("_", " ")}</span><small>{event.notice_version} · {event.timestamp ? new Date(event.timestamp).toLocaleString() : ""}</small></li>)}</ul>}
+        <p className="privacy-note">Service notice version: {consents?.notice_version || inventory?.notice_version || "loading"} \u00b7 Consent is recorded as an append-only event. Essential account processing is not bundled with this optional choice.</p>
+        {!!consents?.history?.length && <ul className="privacy-history">{consents.history.map((event, index) => <li key={String(event.timestamp) + index}><span>{event.purpose.replaceAll("_", " ")} \u00b7 {event.action.replaceAll("_", " ")}</span><small>{event.notice_version} \u00b7 {event.timestamp ? new Date(event.timestamp).toLocaleString() : ""}</small></li>)}</ul>}
       </section>
 
       <section className="card privacy-section">
@@ -248,8 +248,8 @@ function PrivacyCentre({ user, onUserChange, onAccountDeleted }) {
           <label>Details<textarea required minLength="10" maxLength="4000" rows="4" value={requestForm.message} onChange={(event) => setRequestForm({ ...requestForm, message: event.target.value })} placeholder="Describe what you need. Do not include passwords, PINs or OTPs." /></label>
           <button className="primary-button" type="submit" disabled={busy}>Submit privacy request</button>
         </form>
-        {requests.length > 0 && <div className="privacy-history">{requests.map((request) => <article key={request.id}><div><strong>{request.type.replaceAll("_", " ")}</strong><span className={"privacy-status " + request.status}>{request.status.replaceAll("_", " ")}</span></div><p>{request.message}</p><small>Submitted {request.created_at ? new Date(request.created_at).toLocaleString() : ""}</small>{request.history?.map((entry, index) => <small key={request.id + "-" + index}>{entry.status.replaceAll("_", " ")} · {entry.message || ""}</small>)}{["submitted", "acknowledged", "under_review", "additional_information_required"].includes(request.status) && <button className="secondary-button" type="button" disabled={busy} onClick={async () => { await apiRequest("/privacy/requests/" + encodeURIComponent(request.id) + "/cancel", { method: "POST" }); await reload(); }}>Cancel request</button>}</article>)}</div>}
-        {user?.can_manage_privacy && <div className="privacy-history"><h4>Authorized operator queue</h4>{operatorRequests.map((item) => <article key={item.id}><div><strong>{item.type.replaceAll("_", " ")}</strong><span className={"privacy-status " + item.status}>{item.status.replaceAll("_", " ")}</span></div><p>Request {item.id} · account #{item.user_id ?? "deleted"}</p><p>{item.message}</p><div className="privacy-actions">{["acknowledged", "under_review", "additional_information_required", "approved", "rejected", "completed"].map((next) => <button className="secondary-button" type="button" key={next} disabled={busy} onClick={() => updateOperatorRequest(item.id, next)}>{next.replaceAll("_", " ")}</button>)}</div>{item.history?.map((entry, index) => <small key={item.id + "-staff-" + index}>{entry.status} · {entry.message || ""}{entry.staff_note ? " · Internal: " + entry.staff_note : ""}</small>)}</article>)}</div>}
+        {requests.length > 0 && <div className="privacy-history">{requests.map((request) => <article key={request.id}><div><strong>{request.type.replaceAll("_", " ")}</strong><span className={"privacy-status " + request.status}>{request.status.replaceAll("_", " ")}</span></div><p>{request.message}</p><small>Submitted {request.created_at ? new Date(request.created_at).toLocaleString() : ""}</small>{request.history?.map((entry, index) => <small key={request.id + "-" + index}>{entry.status.replaceAll("_", " ")} \u00b7 {entry.message || ""}</small>)}{["submitted", "acknowledged", "under_review", "additional_information_required"].includes(request.status) && <button className="secondary-button" type="button" disabled={busy} onClick={async () => { await apiRequest("/privacy/requests/" + encodeURIComponent(request.id) + "/cancel", { method: "POST" }); await reload(); }}>Cancel request</button>}</article>)}</div>}
+        {user?.can_manage_privacy && <div className="privacy-history"><h4>Authorized operator queue</h4>{operatorRequests.map((item) => <article key={item.id}><div><strong>{item.type.replaceAll("_", " ")}</strong><span className={"privacy-status " + item.status}>{item.status.replaceAll("_", " ")}</span></div><p>Request {item.id} \u00b7 account #{item.user_id ?? "deleted"}</p><p>{item.message}</p><div className="privacy-actions">{["acknowledged", "under_review", "additional_information_required", "approved", "rejected", "completed"].map((next) => <button className="secondary-button" type="button" key={next} disabled={busy} onClick={() => updateOperatorRequest(item.id, next)}>{next.replaceAll("_", " ")}</button>)}</div>{item.history?.map((entry, index) => <small key={item.id + "-staff-" + index}>{entry.status} \u00b7 {entry.message || ""}{entry.staff_note ? " \u00b7 Internal: " + entry.staff_note : ""}</small>)}</article>)}</div>}
       </section>
 
       <section className="card privacy-section">

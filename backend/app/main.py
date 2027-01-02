@@ -1,6 +1,3 @@
-
-"""Main SmartSpend API application module."""
-
 from __future__ import annotations
 
 import os

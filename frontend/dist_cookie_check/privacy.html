@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="SmartSpend AI privacy policy: what the application stores, why it is used, and the controls available to users.">
+  <meta name="robots" content="index,follow">
+  <title>Privacy Policy | SmartSpend AI</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#182c49;background:#f3f6fb;line-height:1.65}
+    body{margin:0}.wrap{max-width:900px;margin:48px auto;padding:36px;background:#fff;border:1px solid #dce5f1;border-radius:18px;box-shadow:0 16px 48px #172f5012}
+    h1,h2{color:#132c51;line-height:1.25}h1{font-family:Georgia,serif;font-size:2.2rem;margin:0 0 8px}h2{margin-top:30px;font-size:1.2rem}
+    p,li{color:#536983}a{color:#1b4b83}small{color:#74839a}.notice{padding:14px 16px;border-radius:10px;background:#fff8e9;color:#76531a}
+    @media(max-width:650px){.wrap{margin:16px;padding:22px;border-radius:12px}h1{font-size:1.8rem}}
+  </style>
+</head>
+<body>
+<main class="wrap">
+  <p><a href="/">← Return to SmartSpend AI</a></p>
+  <h1>Privacy Policy</h1>
+  <p><strong>SmartSpend AI</strong> · Notice version 2026-12-06-v1</p>
+  <p class="notice">This is a product privacy notice for the current application. The service owner must supply its legal entity and contact details, confirm the lawful purposes and retention schedule, and obtain qualified Indian legal review before representing this as a final legal policy or compliance certification.</p>
+
+  <h2>Information the application handles</h2>
+  <ul>
+    <li>Account: name, email address, and a bcrypt password hash. SmartSpend does not store the original password.</li>
+    <li>Finance: monthly income setting, income and expense entries, amounts, dates, categories, descriptions, payment methods, notes, budgets, and savings goals.</li>
+    <li>Tax and GST: tax year, residency and age band, regime, income/deduction/payment details, invoice and supplier details, GSTIN if entered, and notes.</li>
+    <li>Privacy operations: notice acknowledgement, optional analytics choice history, and privacy request messages/status.</li>
+    <li>Technical processing: production browser authentication uses an expiring HttpOnly session cookie, plus a CSRF token for state-changing browser requests. The authentication rate limiter temporarily uses the connecting IP in backend memory; hosting providers may separately create infrastructure logs.</li>
+  </ul>
+  <p>SmartSpend does not ask for UPI PINs, bank passwords, OTPs, ATM/card PINs, or bank login credentials. Do not enter these in descriptions or notes.</p>
+
+  <h2>Why it is processed</h2>
+  <p>Account details are used to create and secure your account. The financial and tax information you choose to enter is used to save records, calculate summaries, budgets, savings progress, charts, and tax estimates. Privacy choices and requests are stored so the application can show their history and status. The owner must confirm the applicable legal basis for each purpose.</p>
+
+  <h2>AI, analytics, and receipt scanning</h2>
+  <p>The current “Helpful Tips” feature computes suggestions in the browser from the account data already loaded for you; the repository contains no external AI-provider call. No advertising or analytics SDK is currently integrated. Optional analytics consent can be recorded for a future feature but granting it does not enable any tracking today.</p>
+  <p>When you use receipt scanning, the selected image is sent to the SmartSpend API and processed with OCR in memory. The current endpoint does not save the image or extracted OCR text. If you choose to save extracted values, those values become invoice records in your account.</p>
+
+  <h2>Service providers</h2>
+  <p>The configured application uses Netlify for the frontend, Render for the API, and Neon for PostgreSQL. These providers necessarily process information to deliver the service. Their current contracts, data locations, sub-processors, breach terms, and backup deletion schedules have not been verified in this repository and must be reviewed by the service owner. SmartSpend currently contains no payment gateway.</p>
+
+  <h2>Storage and security</h2>
+  <p>Account data is stored in PostgreSQL. Passwords are bcrypt-hashed; production browser API access uses an expiring HttpOnly, Secure session cookie that frontend JavaScript cannot read; financial routes scope records to the authenticated user; and production database connections require TLS. State-changing browser requests use a CSRF token and the API accepts only configured origins. A successful same-origin XSS could still perform actions as the signed-in user. Hosting backups and infrastructure logs are managed separately by providers.</p>
+
+  <h2>Retention</h2>
+  <p>Application records remain while the account is active or until the user deletes them or the account. Account deletion removes the profile and related application records, while retaining a non-identifying completion receipt. The service owner has not yet approved a complete retention schedule for inactive accounts, request receipts, security logs, provider logs, and backups. Legal retention duties and provider backup cycles may apply; do not assume that deleting an account immediately removes every backup copy.</p>
+
+  <h2>Your controls</h2>
+  <p>After signing in, open <strong>Privacy Centre</strong> to review your data inventory, correct your name and monthly income setting, download JSON or transaction CSV, record or withdraw optional analytics consent, submit correction/grievance requests, view request status, or request account deletion. Email changes require verification; that flow is not currently configured. Account deletion requires your password and permanently deletes application data.</p>
+
+  <h2>Children</h2>
+  <p>The current app has no age-assurance or parental-consent flow. The service owner must decide and publish an age policy and implement required safeguards before allowing children's personal data to be processed.</p>
+
+  <h2>Privacy contact and complaints</h2>
+  <p>No business privacy contact has been supplied or configured in this project. Before public production use, the service owner must publish a monitored contact address or other valid contact channel and assign responsibility for responding to privacy requests.</p>
+
+  <h2>Changes to this notice</h2>
+  <p>When this notice materially changes, SmartSpend should publish a new notice version and give users a clear explanation of the change. The service owner must decide whether renewed acknowledgement or consent is required for the affected processing.</p>
+
+  <h2>Legal and operational status</h2>
+  <p>This notice and the application's controls are not legal advice or a certification of compliance. The Digital Personal Data Protection Act, 2023 and Digital Personal Data Protection Rules, 2025 have phased commencement dates. Obtain current legal advice and complete the operational items documented in the repository's DPDP_COMPLIANCE_STATUS.md before making a compliance claim.</p>
+</main>
+</body>
+</html>
