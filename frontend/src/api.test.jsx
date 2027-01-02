@@ -168,6 +168,24 @@ describe('login', () => {
     expect(postCall[1].body).toBeInstanceOf(URLSearchParams)
     expect(postCall[1].headers['Content-Type']).toBe('application/x-www-form-urlencoded')
   })
+
+  it('sends X-MFA-Code header when a code is provided', async () => {
+    global.fetch
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ csrf_token: 'test-csrf' }),
+        status: 200,
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ user: { name: 'Test' } }),
+        status: 200,
+      })
+
+    await login('test@example.com', 'password123', '123456')
+    const postCall = global.fetch.mock.calls[1]
+    expect(postCall[1].headers['X-MFA-Code']).toBe('123456')
+  })
 })
 
 describe('register', () => {

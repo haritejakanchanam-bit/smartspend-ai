@@ -269,7 +269,7 @@ function AnalyticsPage({ expenses }) {
           </div>
         </div>
 
-        <div className="analytics-table-wrapper">
+        <div className="analytics-table-wrap">
           <table className="analytics-table">
             <thead>
               <tr>

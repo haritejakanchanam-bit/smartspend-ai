@@ -186,7 +186,8 @@ def get_gemini_insights(req: InsightsRequest) -> InsightsResponse:
                         source="gemini",
                     )
                 else:
-                    logger.warning("Parsed Gemini response is not a valid list of strings: %s", text_content)
+                    # Model output can contain personalized financial details.
+                    logger.warning("Gemini returned a malformed insight payload")
                     last_error = "Malformed Gemini response"
                     # Don't retry malformed responses — they will fail again identically
                     return InsightsResponse(
@@ -196,7 +197,9 @@ def get_gemini_insights(req: InsightsRequest) -> InsightsResponse:
                     )
 
         except urllib.error.HTTPError as exc:
-            logger.warning("Gemini API HTTP error %s: %s (attempt %d/%d)", exc.code, exc.reason, attempt, MAX_GEMINI_RETRIES)
+            # Never log exception text: provider errors can include request URLs
+            # (and the API key) or portions of the submitted financial payload.
+            logger.warning("Gemini API HTTP failure %d (attempt %d/%d)", exc.code, attempt, MAX_GEMINI_RETRIES)
             last_error = f"Gemini API HTTP {exc.code}"
             if exc.code == 429:
                 last_error = "Gemini API rate limit exceeded"
@@ -216,7 +219,7 @@ def get_gemini_insights(req: InsightsRequest) -> InsightsResponse:
                     error=last_error,
                 )
         except urllib.error.URLError as exc:
-            logger.warning("Gemini API URL error / timeout: %s (attempt %d/%d)", exc, attempt, MAX_GEMINI_RETRIES)
+            logger.warning("Gemini API URL failure (attempt %d/%d)", attempt, MAX_GEMINI_RETRIES)
             last_error = "Gemini API request timed out or network error"
             if attempt == MAX_GEMINI_RETRIES:
                 return InsightsResponse(
@@ -225,7 +228,7 @@ def get_gemini_insights(req: InsightsRequest) -> InsightsResponse:
                     error=last_error,
                 )
         except (json.JSONDecodeError, KeyError) as exc:
-            logger.warning("Failed to parse Gemini API response: %s (attempt %d/%d)", exc, attempt, MAX_GEMINI_RETRIES)
+            logger.warning("Failed to parse Gemini API response (attempt %d/%d)", attempt, MAX_GEMINI_RETRIES)
             last_error = "Malformed Gemini response"
             # Don't retry parse errors — they will fail again identically
             return InsightsResponse(
@@ -234,7 +237,7 @@ def get_gemini_insights(req: InsightsRequest) -> InsightsResponse:
                 error=last_error,
             )
         except Exception as exc:
-            logger.warning("Unexpected Gemini API error: %s (attempt %d/%d)", exc, attempt, MAX_GEMINI_RETRIES)
+            logger.warning("Unexpected Gemini API error (attempt %d/%d)", attempt, MAX_GEMINI_RETRIES)
             last_error = "Unexpected Gemini API error"
             if attempt == MAX_GEMINI_RETRIES:
                 return InsightsResponse(

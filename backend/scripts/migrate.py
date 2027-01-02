@@ -76,6 +76,25 @@ def strip_transaction_wrappers(sql: str) -> str:
     return "\n".join(lines)
 
 
+def _execute_migration_sql(conn, sql: str) -> None:
+    """Execute one migration script on an open connection.
+
+    DO blocks containing FOREACH fail through SQLAlchemy's
+    exec_driver_sql path with psycopg2 (same issue documented in
+    ci_init_database.py); route those through the raw DBAPI cursor
+    while staying inside the caller's transaction.
+    """
+    if "FOREACH" in sql and "DO $$" in sql:
+        raw_conn = conn.connection.dbapi_connection
+        cursor = raw_conn.cursor()
+        try:
+            cursor.execute(sql)
+        finally:
+            cursor.close()
+    else:
+        conn.exec_driver_sql(sql)
+
+
 def apply_pending(engine, *, directory: Path = MIGRATIONS_DIR, connection: object = None):
     if os.getenv("APP_ENV", "").strip().lower() != "staging":
         raise RuntimeError("Migration writes are permitted only with APP_ENV=staging")
@@ -93,28 +112,37 @@ def apply_pending(engine, *, directory: Path = MIGRATIONS_DIR, connection: objec
             raise RuntimeError(str(exc)) from exc
     migrations = discover_migrations(directory)
     applied_versions = []
-    for migration in migrations:
-        if connection is not None:
-            conn = connection
-            if conn.dialect.name == "postgresql":
-                conn.exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('smartspend:migrations'))")
-        else:
-            with engine.begin() as conn:
-                if conn.dialect.name == "postgresql":
-                    conn.exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('smartspend:migrations'))")
+
+    def apply_one(conn, migration):
         status = plan(conn, migrations)
         if status["blocked"]:
             raise RuntimeError(status["blocked"])
         state = next(item["state"] for item in status["items"] if item["version"] == migration["version"])
         if state != "pending":
-            continue
-        conn.exec_driver_sql(strip_transaction_wrappers(migration["sql"]))
+            return False
+        _execute_migration_sql(conn, strip_transaction_wrappers(migration["sql"]))
         from app.models.schema_migration import SchemaMigration
         conn.execute(SchemaMigration.__table__.insert().values(
             version=migration["version"], checksum=migration["checksum"],
             source="migration", covered_through=0,
         ))
-        applied_versions.append(migration["version"])
+        return True
+
+    for migration in migrations:
+        if connection is not None:
+            conn = connection
+            if conn.dialect.name == "postgresql":
+                conn.exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('smartspend:migrations'))")
+            if apply_one(conn, migration):
+                applied_versions.append(migration["version"])
+        else:
+            # The plan/execute work must stay inside the transaction block;
+            # using conn after the with-block exits raises ResourceClosedError.
+            with engine.begin() as conn:
+                if conn.dialect.name == "postgresql":
+                    conn.exec_driver_sql("SELECT pg_advisory_xact_lock(hashtext('smartspend:migrations'))")
+                if apply_one(conn, migration):
+                    applied_versions.append(migration["version"])
     return applied_versions
 
 

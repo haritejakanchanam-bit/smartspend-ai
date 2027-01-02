@@ -1,7 +1,7 @@
 import hashlib
 import os
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, MagicMock, ANY
 
 from sqlalchemy import create_engine, inspect, text
 
@@ -120,7 +120,11 @@ class EmptyDatabaseBootstrapTests(unittest.TestCase):
                 )
 
             # Assert apply_pending was called exactly once with the engine
-            mock_apply_pending.assert_called_once_with(pg_engine)
+            # and the bootstrapping connection. Passing the connection is
+            # required so the runner can see the just-created ledger table
+            # inside the same transaction (previously a separate
+            # connection reported "empty database").
+            mock_apply_pending.assert_called_once_with(pg_engine, connection=ANY)
 
             # Verify SQLite test-mode branch was NOT used
             # (no bootstrap-current record should be created)

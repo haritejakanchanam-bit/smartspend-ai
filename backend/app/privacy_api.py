@@ -1,5 +1,6 @@
 import csv
 import io
+import logging
 import os
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -8,11 +9,11 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import text
+from sqlalchemy import inspect as sa_inspect, text
 from sqlalchemy.orm import Session
 
 from .audit import log_security_event
-from .auth import get_current_user, verify_password
+from .auth import get_current_user, get_stored_password_hash, verify_password
 from .database import get_db
 from .models.privacy import ConsentEvent, PrivacyRequest, PrivacyRequestHistory
 from .models.user import User
@@ -20,6 +21,7 @@ from .rate_limiting import limit_sensitive_privacy_operation, request_ip
 from .notifications import queue_email, render_email_template
 
 router = APIRouter(prefix="/privacy", tags=["Privacy and data rights"])
+logger = logging.getLogger("privacy_api")
 NOTICE_VERSION = "2026-12-06-v1"
 OPTIONAL_CONSENT_VERSION = "analytics-v1"
 
@@ -259,10 +261,23 @@ def set_optional_analytics_consent(data: ConsentChoice, db: Session = Depends(ge
 def correct_profile(data: ProfileUpdate, db: Session = Depends(get_db), user: User = Depends(get_current_user), request: Request = None):
     if request is not None:
         limit_sensitive_privacy_operation("privacy-correction", request, user.id)
-    user.name = data.name
-    user.monthly_income = float(data.monthly_income)
-    db.commit()
-    db.refresh(user)
+    income = float(data.monthly_income)
+    if db.bind and db.bind.dialect.name == "postgresql":
+        updated = db.execute(
+            text("UPDATE users SET name=:name, monthly_income=:income WHERE id=:uid"),
+            {"name": data.name, "income": income, "uid": user.id},
+        )
+        if updated.rowcount != 1:
+            db.rollback()
+            raise HTTPException(status_code=404, detail="Account profile was not found")
+        db.commit()
+        user.name = data.name
+        user.monthly_income = income
+    else:
+        user.name = data.name
+        user.monthly_income = income
+        db.commit()
+        db.refresh(user)
     return {"id": user.id, "name": user.name, "email": user.email, "monthly_income": user.monthly_income,
             "email_verified": user.email_verified, "can_manage_privacy": user.is_privacy_admin}
 
@@ -389,7 +404,7 @@ def admin_update_privacy_request(request_id: str, data: PrivacyRequestUpdate, db
 def erase_account(data: DeleteAccountRequest, db: Session = Depends(get_db), user: User = Depends(get_current_user), request: Request = None):
     if request is not None:
         limit_sensitive_privacy_operation("privacy-erasure", request, user.id)
-    if not verify_password(data.password, user.password_hash):
+    if not verify_password(data.password, get_stored_password_hash(db, user.id, user.password_hash)):
         raise HTTPException(status_code=403, detail="Password did not match. Your account was not deleted.")
 
     request_id = str(uuid4())
@@ -407,6 +422,17 @@ def erase_account(data: DeleteAccountRequest, db: Session = Depends(get_db), use
                 old_status=privacy_request.status, new_status=final_status,
                 public_message="Account erasure completed; request receipt anonymized." if privacy_request.id == request_id else "Closed when the account was erased.",
             ))
+        # Flush history rows while the account row still exists so their
+        # actor_user_id FK is valid; they are anonymized to NULL below
+        # before the users row is deleted.
+        db.flush()
+        # NULL any history rows acting on this account before the row is
+        # deleted, so the FK on privacy_request_history.actor_user_id is
+        # preserved. Requests are also anonymized below.
+        db.execute(
+            text("UPDATE privacy_request_history SET actor_user_id=NULL WHERE actor_user_id=:uid"),
+            {"uid": user.id},
+        )
         # Remove children before categories because income rows restrict category deletion.
         for table in (
             "tax_income_records", "tax_deductions", "tax_payments", "gst_invoices", "tax_profiles",
@@ -414,11 +440,24 @@ def erase_account(data: DeleteAccountRequest, db: Session = Depends(get_db), use
         ):
             db.execute(text(f"DELETE FROM {table} WHERE user_id=:uid"), {"uid": user.id})
         # Retain only a non-identifying completion receipt, without user linkage or request text.
-        db.execute(text("""UPDATE privacy_requests SET user_id=NULL, message=NULL,
-            status=CASE WHEN id=:request_id THEN 'completed' ELSE 'cancelled' END,
-            completed_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
-            WHERE user_id=:uid"""), {"uid": user.id, "request_id": request_id})
-        db.delete(user)
+        # Delete and anonymize account rows using a session-bound SECURITY
+        # DEFINER function. The regular privacy_requests RLS policy correctly
+        # prevents an app-role UPDATE from changing ownership to NULL.
+        if sa_inspect(user).persistent:
+            db.execute(text("""UPDATE privacy_requests SET user_id=NULL, message=NULL,
+                status=CASE WHEN id=:request_id THEN 'completed' ELSE 'cancelled' END,
+                completed_at=CURRENT_TIMESTAMP, updated_at=CURRENT_TIMESTAMP
+                WHERE user_id=:uid"""), {"uid": user.id, "request_id": request_id})
+            db.delete(user)
+        elif db.bind and db.bind.dialect.name == "postgresql":
+            deleted = db.execute(
+                text("SELECT auth_complete_privacy_erasure(:uid, :request_id)"),
+                {"uid": user.id, "request_id": request_id},
+            ).scalar_one()
+            if not deleted:
+                raise RuntimeError("Controlled account deletion did not remove the account")
+        else:
+            db.execute(text("DELETE FROM users WHERE id=:uid"), {"uid": user.id})
         log_security_event(
             "privacy.account_erased",
             user_id=None,
@@ -427,8 +466,15 @@ def erase_account(data: DeleteAccountRequest, db: Session = Depends(get_db), use
             db=db,
         )
         db.commit()
-    except Exception:
+    except Exception as exc:
         db.rollback()
+        original = getattr(exc, "orig", None)
+        logger.error(
+            "Account erasure transaction failed (type=%s, sqlstate=%s, constraint=%s)",
+            type(exc).__name__,
+            getattr(original, "pgcode", None),
+            getattr(getattr(original, "diag", None), "constraint_name", None),
+        )
         raise HTTPException(status_code=500, detail="Account deletion did not complete. Your account was not changed.")
     return {
         "request_id": request_id,

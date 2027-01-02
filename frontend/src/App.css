@@ -2314,6 +2314,11 @@ select:focus {
 
   .menu-toggle {
     display: flex;
+    /* Keep the toggle reachable while the drawer is open: the fixed
+       sidebar (z-index 100, width 260px) otherwise covers the header
+       button, so it could never be tapped to close the drawer. */
+    position: relative;
+    z-index: 101;
   }
 
   .app-shell {
@@ -2870,3 +2875,47 @@ select:focus-visible,
 .donut-track{fill:none;stroke:#e2e8f0;stroke-width:24}
 .donut-segment{fill:none;stroke-width:24;transition:stroke-dasharray .25s ease,stroke-dashoffset .25s ease}
 .donut-inner{position:relative;z-index:1}
+
+/* Startup error boundary fallback (ported from fix/privacycentre-mobile-logout working tree) */
+.startup-error {
+  box-sizing: border-box;
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 24px;
+  color: #172033;
+  background: #f5f7fb;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+.startup-error-card {
+  width: min(100%, 480px);
+  padding: 28px;
+  border: 1px solid #dce3ef;
+  border-radius: 18px;
+  background: #fff;
+  box-shadow: 0 18px 50px rgb(20 34 66 / 10%);
+}
+
+.startup-error-card h1 {
+  margin: 0 0 12px;
+  font-size: clamp(1.35rem, 5vw, 1.8rem);
+}
+
+.startup-error-card p {
+  margin: 0 0 20px;
+  line-height: 1.55;
+  color: #526078;
+}
+
+.startup-error-card button {
+  min-height: 44px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 10px;
+  color: white;
+  background: #253e78;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}

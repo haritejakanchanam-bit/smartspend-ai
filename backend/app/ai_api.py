@@ -65,7 +65,9 @@ def get_insights(
     try:
         return get_gemini_insights(data)
     except Exception as exc:
-        logger.exception("Unexpected error in AI insights API")
+        # Exception strings and tracebacks can contain request payloads or
+        # provider URLs with credentials. Keep telemetry to a fixed message.
+        logger.error("Unexpected error in AI insights API")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An unexpected error occurred while generating insights"

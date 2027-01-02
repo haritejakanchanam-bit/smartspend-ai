@@ -139,7 +139,7 @@ export async function apiRequest(path, options = {}) {
   return payload;
 }
 
-export function login(email, password) {
+export function login(email, password, mfaCode) {
   const body = new URLSearchParams({
     username: email,
     password,
@@ -150,6 +150,8 @@ export function login(email, password) {
     body,
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
+      // Backend requires this header when MFA is enabled (403 otherwise).
+      ...(mfaCode ? { "X-MFA-Code": String(mfaCode).trim() } : {}),
     },
   });
 }

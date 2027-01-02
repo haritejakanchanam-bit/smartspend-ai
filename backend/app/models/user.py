@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, Float, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, Column, Float, Integer, String, Text
 
 from ..database import Base
 
@@ -36,3 +36,4 @@ class User(Base):
     mfa_enabled = Column(Boolean, nullable=False, default=False, server_default="false")
     mfa_secret_encrypted = Column(Text, nullable=True)
     pending_email = Column(String, nullable=True)
+    mfa_last_totp_step = Column(BigInteger, nullable=True)

@@ -152,6 +152,10 @@ jobs:
       - name: Run Vitest unit tests
         working-directory: frontend
         run: npm run test -- --run
+        env:
+          # api.js fails closed without an explicit API base URL; fetch is
+          # mocked in unit tests, so any configured test origin works.
+          VITE_API_BASE_URL: http://127.0.0.1:8011
 
       - name: Run frontend lint
         working-directory: frontend
@@ -160,6 +164,10 @@ jobs:
       - name: Build production bundle
         working-directory: frontend
         run: npm run build
+        env:
+          # vite.config.js fails the build closed when this is unset;
+          # CI only verifies the bundle compiles, it does not deploy it.
+          VITE_API_BASE_URL: https://api.smartspend.ai
 
   playwright-tests:
     name: Playwright E2E Tests
@@ -282,6 +290,7 @@ jobs:
       - name: Configure Playwright environment
         run: |
           echo "PLAYWRIGHT_BASE_URL=http://localhost:5173" >> "$GITHUB_ENV"
+          echo "E2E_BASE_URL=http://localhost:5173" >> "$GITHUB_ENV"
           echo "VITE_API_BASE_URL=http://localhost:8000" >> "$GITHUB_ENV"
 
       - name: Run Playwright E2E tests
@@ -289,6 +298,7 @@ jobs:
         run: npm run test:e2e
         env:
           PLAYWRIGHT_BASE_URL: http://localhost:5173
+          E2E_BASE_URL: http://localhost:5173
           VITE_API_BASE_URL: http://localhost:8000
 
       - name: Upload Playwright artifacts

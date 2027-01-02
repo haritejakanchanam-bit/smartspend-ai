@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import "./App.css";
 import { apiRequest, login as apiLogin, register as apiRegister, fetchAIInsights } from "./api.js";
 import TaxPage from "./TaxPage.jsx";
+import PrivacyCentre from "./PrivacyCentre.jsx";
 import {
   LayoutDashboard,
   Receipt,
@@ -39,6 +40,7 @@ import {
   HandCoins,
   FileText,
   Menu,
+  ShieldCheck,
 } from "lucide-react";
 
 /* =========================================================
@@ -124,7 +126,8 @@ function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [authMode, setAuthMode] = useState("login");
-  const [authForm, setAuthForm] = useState({ name: "", email: "", password: "", privacyAgreed: false });
+  const [mfaRequired, setMfaRequired] = useState(false);
+  const [authForm, setAuthForm] = useState({ name: "", email: "", password: "", privacyAgreed: false, mfaCode: "" });
   const [recoveryForm, setRecoveryForm] = useState({ email: "", password: "", confirmPassword: "" });
   const [recoveryToken, setRecoveryToken] = useState(null);
   const [recoveryStep, setRecoveryStep] = useState("request");
@@ -141,7 +144,8 @@ function App() {
   const [showBudgetModal, setShowBudgetModal] = useState(false);
   const [showGoalModal, setShowGoalModal] = useState(false);
   const [showCategoryModal, setShowCategoryModal] = useState(false);
-  const [categoryForm, setCategoryForm] = useState({ name: "", kind: "expense" });
+  const [editingCategory, setEditingCategory] = useState(null);
+  const [categoryForm, setCategoryForm] = useState({ name: "", kind: "expense", description: "" });
   const [categorySaving, setCategorySaving] = useState(false);
 
   const [editingExpense, setEditingExpense] = useState(null);
@@ -555,9 +559,14 @@ function App() {
       if (authMode === "register") {
         await apiRegister(authForm.name.trim(), authForm.email.trim(), authForm.password);
       }
-      const result = await apiLogin(authForm.email.trim(), authForm.password);
+      const result = await apiLogin(authForm.email.trim(), authForm.password, authForm.mfaCode);
       setAuthUser(result.user);
     } catch (error) {
+      if ((error.message || "").includes("Multi-factor")) {
+        setMfaRequired(true);
+        setAuthMessage("Enter the 6-digit code from your authenticator app, then sign in again.");
+        return;
+      }
       setAuthMessage(error.message || "Could not sign in. Check your details and try again.");
     } finally {
       setAuthBusy(false);
@@ -611,8 +620,31 @@ function App() {
   };
 
   const openAddCategory = (kind) => {
-    setCategoryForm({ name: "", kind });
+    setEditingCategory(null);
+    setCategoryForm({ name: "", kind, description: "" });
     setShowCategoryModal(true);
+  };
+
+  const openEditCategory = (category) => {
+    setEditingCategory(category);
+    setCategoryForm({ name: category.name, kind: category.kind, description: category.description || "" });
+    setShowCategoryModal(true);
+  };
+
+  const toggleCategoryActive = async (category) => {
+    try {
+      await apiRequest(`/categories/${category.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: !category.is_active }),
+      });
+      const categories = await apiRequest(`/categories?kind=${category.kind}`, {});
+      if (category.kind === "income") setIncomeCategories(categories);
+      else setExpenseCategories(categories);
+      if (category.is_active && selectedCategory?.id === category.id) setSelectedCategory(null);
+      showNotice(category.is_active ? "Group hidden. You can show it again in Settings." : "Group is visible again.");
+    } catch (error) {
+      showNotice(error.message || "Could not update this group.", "error");
+    }
   };
 
   const saveCategory = async (event) => {
@@ -623,6 +655,19 @@ function App() {
     }
     setCategorySaving(true);
     try {
+      if (editingCategory) {
+        await apiRequest(`/categories/${editingCategory.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ name: categoryForm.name.trim(), description: (categoryForm.description || "").trim() }),
+        });
+        const categories = await apiRequest(`/categories?kind=${editingCategory.kind}`, {});
+        if (editingCategory.kind === "income") setIncomeCategories(categories);
+        else setExpenseCategories(categories);
+        setShowCategoryModal(false);
+        setEditingCategory(null);
+        showNotice("Your group has been updated.");
+        return;
+      }
       await apiRequest("/categories", {
         method: "POST",
         body: JSON.stringify({ name: categoryForm.name.trim(), kind: categoryForm.kind, icon_key: categoryForm.kind === "income" ? "HandCoins" : "Package", description: "" }),
@@ -633,7 +678,7 @@ function App() {
       setShowCategoryModal(false);
       showNotice("Your new group has been added.");
     } catch (error) {
-      showNotice(error.message || "Could not add this group.", "error");
+      showNotice(error.message || "Could not save this group.", "error");
     } finally {
       setCategorySaving(false);
     }
@@ -818,7 +863,7 @@ function App() {
   const pageTitle =
     activePage === "Dashboard"
       ? "Dashboard"
-      : ({ Expenses: "My Spending", Analytics: "Charts & Totals", "AI Insights": "Helpful Tips", Budget: "Spending Limit", "Savings Goals": "Savings Goal", Tax: "Tax Management" }[activePage] || activePage);
+      : ({ Expenses: "My Spending", Analytics: "Charts & Totals", "AI Insights": "Helpful Tips", Budget: "Spending Limit", "Savings Goals": "Savings Goal", Tax: "Tax Management", "Privacy Centre": "Privacy Centre" }[activePage] || activePage);
 
   if (!authReady) return <div className="auth-screen"><div className="auth-card">Loading your saved money activity…</div></div>;
   if (!authUser) return (
@@ -829,13 +874,14 @@ function App() {
       busy={authBusy}
       onChange={setAuthForm}
       onSubmit={handleAuth}
-      onModeChange={(mode) => { setAuthMode(mode); setAuthMessage(""); }}
+      onModeChange={(mode) => { setAuthMode(mode); setAuthMessage(""); setMfaRequired(false); }}
+      showMfaCode={mfaRequired}
       recoveryForm={recoveryForm}
       setRecoveryForm={setRecoveryForm}
       recoveryToken={recoveryToken}
       recoveryStep={recoveryStep}
       onRecoverySubmit={handleRecovery}
-      onBackToLogin={() => { setAuthMode("login"); setAuthMessage(""); }}
+      onBackToLogin={() => { setAuthMode("login"); setAuthMessage(""); setMfaRequired(false); }}
     />
   );
 
@@ -919,6 +965,14 @@ function App() {
             testId="nav-tax"
             active={activePage === "Tax"}
             onClick={() => navigate("Tax")}
+          />
+
+          <NavItem
+            icon={<ShieldCheck size={18} />}
+            label="Privacy Centre"
+            testId="nav-privacy-centre"
+            active={activePage === "Privacy Centre"}
+            onClick={() => navigate("Privacy Centre")}
           />
 
         </nav>
@@ -1134,6 +1188,27 @@ function App() {
           <SettingsPage
             monthlyIncome={monthlyIncome}
             usingSavedIncomeSetting={usingSavedIncomeSetting}
+            expenseCategories={expenseCategories}
+            incomeCategories={incomeCategories}
+            onEditCategory={openEditCategory}
+            onToggleCategoryActive={toggleCategoryActive}
+            mfaEnabled={Boolean(authUser?.mfa_enabled)}
+            onSessionCleared={() => {
+              clearSessionLocally();
+              showNotice("Two-factor authentication was disabled. Sign in again.");
+            }}
+          />
+        )}
+
+        {activePage === "Privacy Centre" && (
+          <PrivacyCentre
+            user={authUser}
+            onUserChange={(updatedUser) => setAuthUser(updatedUser)}
+            onAccountDeleted={() => {
+              clearSessionLocally();
+              navigate("Dashboard");
+              showNotice("Your account was deleted.");
+            }}
           />
         )}
 
@@ -1417,12 +1492,13 @@ function App() {
       )}
 
       {showCategoryModal && (
-        <Modal title="Add a money group" onClose={() => setShowCategoryModal(false)}>
+        <Modal title={editingCategory ? "Edit money group" : "Add a money group"} onClose={() => { setShowCategoryModal(false); setEditingCategory(null); }}>
           <form className="modal-form" onSubmit={saveCategory}>
             <p className="settings-note">Give this group a short name, such as Pets or Rent.</p>
             <label>Group name<input autoFocus maxLength={80} value={categoryForm.name} onChange={(event) => setCategoryForm({ ...categoryForm, name: event.target.value })} placeholder="For example, Pets" /></label>
-            <label>What is this group for?<select value={categoryForm.kind} onChange={(event) => setCategoryForm({ ...categoryForm, kind: event.target.value })}><option value="expense">Money spent</option><option value="income">Money received</option></select></label>
-            <div className="modal-actions"><button className="secondary-button" type="button" onClick={() => setShowCategoryModal(false)}>Cancel</button><button className="primary-button" type="submit" disabled={categorySaving}>{categorySaving ? "Adding…" : "Add group"}</button></div>
+            {!editingCategory && <label>What is this group for?<select value={categoryForm.kind} onChange={(event) => setCategoryForm({ ...categoryForm, kind: event.target.value })}><option value="expense">Money spent</option><option value="income">Money received</option></select></label>}
+            {editingCategory && <label>Description<input maxLength={240} value={categoryForm.description || ""} onChange={(event) => setCategoryForm({ ...categoryForm, description: event.target.value })} placeholder="Optional short description" /></label>}
+            <div className="modal-actions"><button className="secondary-button" type="button" onClick={() => { setShowCategoryModal(false); setEditingCategory(null); }}>Cancel</button><button className="primary-button" type="submit" disabled={categorySaving}>{categorySaving ? "Saving…" : editingCategory ? "Save changes" : "Add group"}</button></div>
           </form>
         </Modal>
       )}
@@ -1461,7 +1537,7 @@ function NavItem({
   );
 }
 
-function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChange, recoveryForm, setRecoveryForm, _recoveryToken, _recoveryStep, onRecoverySubmit, onBackToLogin }) {
+function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChange, showMfaCode, recoveryForm, setRecoveryForm, _recoveryToken, _recoveryStep, onRecoverySubmit, onBackToLogin }) {
   const isRecovery = ["verify", "reset", "email_change"].includes(mode);
 
   if (isRecovery) {
@@ -1514,6 +1590,9 @@ function AuthScreen({ mode, form, message, busy, onChange, onSubmit, onModeChang
         )}
         <label>Email<input required type="email" autoComplete="email" value={form.email} onChange={(event) => onChange({ ...form, email: event.target.value })} /></label>
         <label>Password<input required type="password" autoComplete={mode === "login" ? "current-password" : "new-password"} value={form.password} onChange={(event) => onChange({ ...form, password: event.target.value })} /></label>
+        {mode === "login" && showMfaCode && (
+          <label>Authenticator code<input inputMode="numeric" autoComplete="one-time-code" value={form.mfaCode || ""} onChange={(event) => onChange({ ...form, mfaCode: event.target.value })} placeholder="6-digit code" /></label>
+        )}
         {mode === "login" && (
           <button className="auth-switch" type="button" onClick={() => {
             setRecoveryForm({ email: "", password: "", confirmPassword: "" });
@@ -2071,6 +2150,11 @@ function ExpensesPage({
   onAddCategory,
 }) {
   const total = sumAmounts(expenses);
+  const [searchQuery, setSearchQuery] = useState("");
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const visibleExpenses = trimmedQuery
+    ? expenses.filter((item) => `${item.description || ""} ${item.category || ""}`.toLowerCase().includes(trimmedQuery))
+    : expenses;
 
   return (
     <div className="page">
@@ -2108,14 +2192,20 @@ function ExpensesPage({
 
       </div>
 
+      <label>Search spending<input data-testid="expenses-search" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Search by note or group" /></label>
+
       <div className="card full-card">
 
-        <ExpenseList
-          expenses={expenses}
-          onEdit={onEditExpense}
-          onDelete={onDeleteExpense}
-          onAdd={onAddExpense}
-        />
+        {trimmedQuery && visibleExpenses.length === 0 ? (
+          <p className="category-empty">No spending matches your search.</p>
+        ) : (
+          <ExpenseList
+            expenses={visibleExpenses}
+            onEdit={onEditExpense}
+            onDelete={onDeleteExpense}
+            onAdd={onAddExpense}
+          />
+        )}
 
       </div>
 
@@ -2457,7 +2547,7 @@ function AnalyticsPage({ expenses }) {
           </div>
         </div>
 
-        <div className="analytics-table-wrapper">
+        <div className="analytics-table-wrap">
           <table className="analytics-table">
             <thead>
               <tr>
@@ -2943,10 +3033,108 @@ function SavingsGoalsPage({
 }
 
 /* =========================================================
+   TWO-FACTOR AUTHENTICATION (SETTINGS)
+========================================================= */
+
+function MfaSettings({ mfaEnabled, onSessionCleared }) {
+  const [enabled, setEnabled] = useState(Boolean(mfaEnabled));
+  const [enrollData, setEnrollData] = useState(null);
+  const [code, setCode] = useState("");
+  const [recoveryCodes, setRecoveryCodes] = useState([]);
+  const [disablePassword, setDisablePassword] = useState("");
+  const [disableCode, setDisableCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+
+  async function startEnroll() {
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const data = await apiRequest("/auth/mfa/enroll", { method: "POST" });
+      setEnrollData(data);
+      setCode("");
+      setMessage("Add the secret below to your authenticator app, then confirm with a 6-digit code.");
+    } catch (enrollError) {
+      if ((enrollError.message || "").includes("already enabled")) {
+        setEnabled(true);
+        setEnrollData(null);
+        setMessage("Two-factor authentication is already enabled.");
+      } else {
+        setError(enrollError.message || "Could not start two-factor setup.");
+      }
+    } finally { setBusy(false); }
+  }
+
+  async function confirmEnroll(event) {
+    event.preventDefault();
+    setBusy(true); setError(""); setMessage("");
+    try {
+      const result = await apiRequest("/auth/mfa/confirm", { method: "POST", body: JSON.stringify({ code: code.trim() }) });
+      setEnabled(true);
+      setEnrollData(null);
+      setCode("");
+      setRecoveryCodes(result.recovery_codes || []);
+      setMessage(result.message || "Two-factor authentication enabled.");
+    } catch (confirmError) {
+      setError(confirmError.message || "Could not confirm that code.");
+    } finally { setBusy(false); }
+  }
+
+  async function disableMfa(event) {
+    event.preventDefault();
+    setBusy(true); setError(""); setMessage("");
+    try {
+      await apiRequest("/auth/mfa/disable", { method: "POST", body: JSON.stringify({ current_password: disablePassword, code: disableCode.trim() }) });
+      onSessionCleared();
+    } catch (disableError) {
+      setError(disableError.message || "Could not disable two-factor authentication.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="card settings-card">
+      <h2>Two-factor authentication</h2>
+      <p>Use an authenticator app code (or a recovery code) in addition to your password when signing in.</p>
+      {error && <div className="privacy-alert error" role="alert">{error}</div>}
+      {message && <div className="privacy-alert success" role="status">{message}</div>}
+      {enabled ? (
+        <>
+          <p className="settings-note">Two-factor authentication is on.</p>
+          <form className="modal-form" onSubmit={disableMfa}>
+            <label>Current password<input type="password" autoComplete="current-password" required value={disablePassword} onChange={(event) => setDisablePassword(event.target.value)} /></label>
+            <label>Authenticator or recovery code<input required value={disableCode} onChange={(event) => setDisableCode(event.target.value)} placeholder="6-digit code or recovery code" /></label>
+            <button className="danger-button" type="submit" disabled={busy}>Disable two-factor authentication</button>
+          </form>
+        </>
+      ) : enrollData ? (
+        <>
+          <p className="settings-note">Add this secret to your authenticator app:</p>
+          <p><code data-testid="mfa-secret">{enrollData.secret}</code></p>
+          <p className="settings-note">Or enter this setup URI: <code>{enrollData.otpauth_uri}</code></p>
+          <form className="modal-form" onSubmit={confirmEnroll}>
+            <label>Authenticator code<input required inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(event) => setCode(event.target.value)} placeholder="6-digit code" /></label>
+            <button className="primary-button" type="submit" disabled={busy}>Confirm code</button>
+          </form>
+        </>
+      ) : (
+        <button className="secondary-button" type="button" onClick={startEnroll} disabled={busy}>Set up two-factor authentication</button>
+      )}
+      {recoveryCodes.length > 0 && (
+        <div>
+          <p className="settings-note">Save these recovery codes somewhere safe. Each can be used once instead of an authenticator code, and they will not be shown again.</p>
+          <ul data-testid="mfa-recovery-codes">{recoveryCodes.map((recoveryCode) => <li key={recoveryCode}><code>{recoveryCode}</code></li>)}</ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* =========================================================
    SETTINGS
 ========================================================= */
 
-function SettingsPage({ monthlyIncome, usingSavedIncomeSetting }) {
+function SettingsPage({ monthlyIncome, usingSavedIncomeSetting, expenseCategories, incomeCategories, onEditCategory, onToggleCategoryActive, mfaEnabled, onSessionCleared }) {
   return (
     <div className="page">
 
@@ -2992,6 +3180,20 @@ function SettingsPage({ monthlyIncome, usingSavedIncomeSetting }) {
           <div className="settings-income-total"><span>{usingSavedIncomeSetting ? "Saved monthly income amount" : "Money received this month"}</span><strong>{formatMoney(monthlyIncome)}</strong></div>
           <p className="settings-note">{usingSavedIncomeSetting ? "This is your saved monthly amount. It is not shown as a dated income entry in a category." : "This total changes when you add, edit, or remove an income entry."}</p>
         </div>
+
+        <div className="card settings-card">
+          <h2>Money groups</h2>
+          <p>Rename your own groups, or hide and show groups. Default group names cannot be changed, but any group can be hidden.</p>
+          {[...(expenseCategories || []), ...(incomeCategories || [])].map((category) => (
+            <div className="privacy-record-row" key={`${category.kind}-${category.id}`}>
+              <div><strong>{category.name}</strong><span>{category.kind === "income" ? "Money received" : "Money spent"}{category.is_default ? " · Default group" : ""}{category.is_active ? "" : " · Hidden"}</span></div>
+              {!category.is_default && <button className="secondary-button" type="button" aria-label={`Edit ${category.name}`} onClick={() => onEditCategory(category)}>Edit</button>}
+              <button className="secondary-button" type="button" aria-label={`${category.is_active ? "Deactivate" : "Activate"} ${category.name}`} onClick={() => onToggleCategoryActive(category)}>{category.is_active ? "Deactivate" : "Activate"}</button>
+            </div>
+          ))}
+        </div>
+
+        <MfaSettings mfaEnabled={mfaEnabled} onSessionCleared={onSessionCleared} />
 
       </div>
 

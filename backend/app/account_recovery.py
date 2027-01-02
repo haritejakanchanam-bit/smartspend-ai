@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import text
 
 from .audit import log_security_event
-from .auth import get_current_user, hash_password, verify_password
+from .auth import get_current_user, get_stored_password_hash, hash_password, verify_password
 from .database import get_db
 from .models.privacy import OneTimeToken
 from .models.user import User
@@ -269,7 +269,7 @@ def confirm_email_verification(data: TokenRequest, request: Request, db: Session
 @router.post("/email-change/request")
 def request_email_change(data: EmailChangeRequest, request: Request, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     limit_recovery_operation("email-change", request, str(user.id))
-    if not verify_password(data.current_password, user.password_hash):
+    if not verify_password(data.current_password, get_stored_password_hash(db, user.id, user.password_hash)):
         log_security_event("auth.email_change.request_denied", outcome="failure", user_id=user.id, ip_address=request_ip(request), db=db)
         db.commit()
         raise HTTPException(status_code=403, detail="Current password did not match")
@@ -277,6 +277,12 @@ def request_email_change(data: EmailChangeRequest, request: Request, db: Session
         existing = db.query(User).filter(User.email == data.email).one_or_none()
         if existing is None:
             user.pending_email = data.email
+            # Persist by SQL as well: on PostgreSQL the current user is a
+            # transient object whose attribute changes would be lost.
+            db.execute(
+                text("UPDATE users SET pending_email=:email WHERE id=:uid"),
+                {"email": data.email, "uid": user.id},
+            )
             # Use SECURITY DEFINER function for token issuance - PostgreSQL only
             if db.bind and db.bind.dialect.name == "postgresql":
                 raw_token = db.execute(

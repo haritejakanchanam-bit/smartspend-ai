@@ -36,6 +36,12 @@ os.environ.setdefault("JWT_SECRET_KEY", "test-jwt-secret-key-at-least-32-chars-l
 os.environ["REDIS_URL"] = ""
 os.environ["APP_ENV"] = "test"
 os.environ["JWT_SECRET_KEY"] = "test-jwt-secret-key-at-least-32-chars-long"
+# app.main fails fast at import when FRONTEND_ORIGINS is unset; a clean
+# checkout has no backend/.env, so provide the same local test defaults
+# already used for APP_ENV/JWT above. Tests that verify missing-origin
+# rejection manipulate this variable explicitly and reload the module.
+os.environ.setdefault("FRONTEND_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
+os.environ.setdefault("FRONTEND_PUBLIC_URL", "http://localhost:5173")
 
 _pg_allowed = False
 if integration_opt_in_enabled():

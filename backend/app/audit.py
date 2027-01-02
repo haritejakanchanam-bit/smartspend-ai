@@ -112,15 +112,19 @@ def log_security_event(
             if has_table:
                 try:
                     from .models.privacy import SecurityAuditLog
-                    db.add(SecurityAuditLog(
-                        event_type=event_type[:64],
-                        outcome=outcome[:24],
-                        user_id=user_id,
-                        ip_hash=entry["ip_hash"],
-                        resource=resource[:120] if resource else None,
-                        metadata_json=json.dumps(safe_meta, sort_keys=True),
-                    ))
-                    db.flush()
+                    # Isolate optional audit persistence so a rejected audit
+                    # insert cannot leave the caller's transaction in
+                    # PendingRollbackError after its primary operation worked.
+                    with db.begin_nested():
+                        db.add(SecurityAuditLog(
+                            event_type=event_type[:64],
+                            outcome=outcome[:24],
+                            user_id=user_id,
+                            ip_hash=entry["ip_hash"],
+                            resource=resource[:120] if resource else None,
+                            metadata_json=json.dumps(safe_meta, sort_keys=True),
+                        ))
+                        db.flush()
                 except Exception:
                     pass
     return entry

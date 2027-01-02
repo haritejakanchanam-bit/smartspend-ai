@@ -61,6 +61,26 @@ def verify_password(password: str, hashed_password: str) -> bool:
     return pwd_context.verify(password, hashed_password)
 
 
+def get_stored_password_hash(db: Session, user_id: int, fallback: str = "") -> str:
+    """Return the stored password hash for re-verification flows.
+
+    On PostgreSQL, get_current_user() returns a transient User whose
+    password_hash is deliberately empty (auth_find_user_by_id does not
+    expose hashes). Operations that re-verify the current password
+    (MFA disable, account erasure, email change) must fetch the hash
+    for the authenticated user's own row instead of trusting the
+    possibly-empty attribute. Fails closed (empty string) on error.
+    """
+    if fallback:
+        return fallback
+    try:
+        row = db.query(User).filter(User.id == user_id).first()
+        return row.password_hash if row is not None and row.password_hash else ""
+    except Exception:
+        db.rollback()
+        return ""
+
+
 # ============================================================
 # JWT
 # ============================================================
@@ -476,7 +496,13 @@ def login(
         email_verified=user_data["email_verified"],
         is_privacy_admin=user_data["is_privacy_admin"],
         monthly_income=user_data["monthly_income"],
-        mfa_secret_encrypted=user_data.get("mfa_secret_encrypted"),
+        mfa_secret_encrypted=(
+            db.execute(
+                text("SELECT auth_get_mfa_secret_for_login(:uid)"),
+                {"uid": user_data["id"]},
+            ).scalar_one_or_none()
+            if user_data["mfa_enabled"] else None
+        ),
     )
 
     if user.mfa_enabled:
@@ -588,6 +614,15 @@ def get_current_user(
         if db.bind and db.bind.dialect.name == "postgresql":
             db.execute(text("SELECT set_config('app.current_user_id', :uid, true)"), {"uid": str(user_id)})
 
+        # auth_find_user_by_id intentionally omits MFA material. Once the
+        # verified identity is bound to transaction-local RLS context, read
+        # only this user's encrypted enrollment secret through the ordinary
+        # row policy so confirmation and disable flows can operate correctly.
+        mfa_secret = db.execute(
+            text("SELECT mfa_secret_encrypted FROM users WHERE id=:uid"),
+            {"uid": user_id},
+        ).scalar_one_or_none()
+
         # Return a User object with minimal data from the SECURITY DEFINER function
         return User(
             id=user_data["id"],
@@ -599,7 +634,7 @@ def get_current_user(
             email_verified=user_data["email_verified"],
             is_privacy_admin=user_data["is_privacy_admin"],
             monthly_income=user_data["monthly_income"],
-            mfa_secret_encrypted=user_data.get("mfa_secret_encrypted"),
+            mfa_secret_encrypted=mfa_secret,
         )
     else:
         # Fallback for SQLite tests - return the session-tracked object

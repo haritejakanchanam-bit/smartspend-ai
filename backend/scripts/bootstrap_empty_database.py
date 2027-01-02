@@ -83,27 +83,42 @@ def initialize_empty_database(
                     "Use test_mode=True only for SQLite test fixtures."
                 )
 
-            # 1. Create ORM tables via Base.metadata.create_all()
-            Base.metadata.create_all(bind=connection)
-            created_tables = set(inspect(connection).get_table_names())
+            # 1. PostgreSQL: create ONLY the migration ledger, then replay
+            #    migrations 001-012 on the empty database. Creating the full
+            #    current ORM schema first breaks historical migrations that
+            #    add columns/tables without IF NOT EXISTS guards (e.g. 001
+            #    ALTERs expenses and CREATEs income_transactions).
+            #    SQLite test mode keeps the create_all + baseline shortcut
+            #    because the PostgreSQL migrations cannot run on SQLite.
             expected_tables = set(Base.metadata.tables)
-            missing_tables = expected_tables - created_tables
-            if missing_tables:
-                raise RuntimeError(
-                    "Schema bootstrap did not create every expected table. "
-                    "The transaction was rolled back."
-                )
-
-            # 2. Execute migrations 001-012 using the official migration runner.
-            #    This will:
-            #    - create the pgcrypto extension, database roles, RLS policies,
-            #      and SECURITY DEFINER functions (including auth_find_user_by_email)
-            #    - populate the schema_migrations ledger with accurate checksums
-            #    - skip migrations already recorded in the ledger
-            #    - raise a clear error if a migration's checksum disagrees
             if is_postgresql:
-                apply_pending(engine)
+                SchemaMigration.__table__.create(bind=connection, checkfirst=True)
+                # Migrations 001+ assume the legacy users/expenses/
+                # savings_goals tables exist (e.g. 001 references users).
+                # Create that idempotent legacy baseline first, exactly as
+                # ci_init_database does; synthetic CI test data is NOT
+                # inserted by a real bootstrap.
+                from scripts.ci_init_database import LEGACY_SCHEMA_SQL
+                # Execute statement-by-statement: some drivers (and the
+                # SQLite-backed dialect double used in unit tests) reject
+                # multi-statement strings. The legacy DDL contains no
+                # semicolons inside literals, so splitting on ";\n" is safe.
+                for statement in LEGACY_SCHEMA_SQL.split(";\n"):
+                    statement = statement.strip()
+                    if statement:
+                        connection.exec_driver_sql(statement)
+                # Pass the bootstrapping connection so plan() can see the
+                # just-created schema_migrations table; a separate
+                # connection would not see this uncommitted transaction
+                # and would report "empty database". The runner installs
+                # the pgcrypto extension, roles, RLS policies and SECURITY
+                # DEFINER functions, and populates the ledger checksums.
+                apply_pending(engine, connection=connection)
+                # Create any model tables the migration chain does not
+                # provide (no-op when migrations already created them).
+                Base.metadata.create_all(bind=connection, checkfirst=True)
             elif test_mode and is_sqlite:
+                Base.metadata.create_all(bind=connection)
                 # Explicit test mode: record a bootstrap baseline for SQLite test fixtures
                 # so that migrations 001-011 are considered "covered-by-baseline"
                 connection.execute(SchemaMigration.__table__.insert().values(
@@ -113,15 +128,25 @@ def initialize_empty_database(
                     covered_through=11,
                 ))
 
+            created_tables = set(inspect(connection).get_table_names())
+            missing_tables = expected_tables - created_tables
+            if missing_tables:
+                raise RuntimeError(
+                    "Schema bootstrap did not create every expected table. "
+                    "The transaction was rolled back."
+                )
+
             # 3. Determine covered_through from the ledger after apply_pending has run.
-            with engine.begin() as conn:
-                ledger_rows = conn.execute(
-                    text("SELECT version, checksum, source, covered_through FROM schema_migrations")
-                ).mappings().all()
-                if ledger_rows:
-                    covered = max((row["covered_through"] for row in ledger_rows), default=0)
-                else:
-                    covered = 0
+            # Read on the same connection: ledger rows are written by
+            # apply_pending inside this transaction and are not yet visible
+            # to a separate connection.
+            ledger_rows = connection.execute(
+                text("SELECT version, checksum, source, covered_through FROM schema_migrations")
+            ).mappings().all()
+            if ledger_rows:
+                covered = max((row["covered_through"] for row in ledger_rows), default=0)
+            else:
+                covered = 0
     finally:
         # Restore original environment values
         for k, v in old_env.items():
